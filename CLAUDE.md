@@ -62,7 +62,8 @@ The Moodle token gives full access to the user's university account.
   in the JSON. `errorcode == "invalidtoken"` means the token expired (~7 weeks) — the user
   must get a new one.
 - Token comes from the SSO flow: `moodledl://token=<base64>`, decoded as
-  `signature:::token:::privatetoken`; we use the middle part.
+  `signature:::token` (HU Berlin) or `signature:::token:::privatetoken` (privatetoken is
+  optional); the token is always the second part.
 - Functions used in stage 1: `core_webservice_get_site_info` (gives `userid`),
   `core_enrol_get_users_courses`, `core_course_get_contents`, `mod_assign_get_assignments`.
 - File names from Moodle can contain characters that are invalid on Windows/iPad

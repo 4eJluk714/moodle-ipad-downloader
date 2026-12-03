@@ -1,0 +1,100 @@
+"""Small wrapper around the official Moodle Web Services REST API.
+
+Security: the token is only ever sent in the POST body and never appears
+in error messages or output.
+"""
+import base64
+import binascii
+import html
+import re
+
+import requests
+
+MOODLE_URL = "https://moodle.hu-berlin.de"
+REST_URL = MOODLE_URL + "/webservice/rest/server.php"
+TIMEOUT_SECONDS = 30
+
+
+class MoodleError(Exception):
+    """An expected problem (bad input, no network, Moodle error) with a friendly message."""
+
+
+class TokenExpiredError(MoodleError):
+    """The token is no longer valid; the user has to get a new one."""
+
+
+def extract_token(pasted: str) -> str:
+    """Return the web service token from a pasted 'moodledl://token=<base64>' string.
+
+    The Base64 part decodes to 'signature:::token' or 'signature:::token:::privatetoken'
+    (privatetoken is optional; HU Berlin sends only two parts). The token is always
+    the second part. The regex keeps only Base64 characters, so the whole console
+    line can be pasted.
+    """
+    match = re.search(r"token=([A-Za-z0-9+/=]+)", pasted)
+    if not match:
+        raise MoodleError(
+            "No 'token=' found in what was pasted. Copy the moodledl://token=... line again."
+        )
+    try:
+        decoded = base64.b64decode(match.group(1), validate=True).decode("utf-8")
+    except (binascii.Error, UnicodeDecodeError):
+        raise MoodleError("The pasted token is damaged. Copy the whole line again.") from None
+
+    parts = decoded.split(":::")
+    if len(parts) not in (2, 3) or not parts[1]:
+        raise MoodleError("The pasted text has an unexpected format. Copy the whole line again.")
+    return parts[1]
+
+
+def call_api(token: str, function: str, **params) -> dict | list:
+    """Call a Moodle web service function and return the decoded JSON.
+
+    Uses POST with the token in the request body, so it never ends up in a URL
+    (URLs can appear in logs and in exception messages).
+    """
+    data = {
+        "wstoken": token,
+        "wsfunction": function,
+        "moodlewsrestformat": "json",
+        **params,
+    }
+    try:
+        response = requests.post(REST_URL, data=data, timeout=TIMEOUT_SECONDS)
+        response.raise_for_status()
+    except requests.RequestException:
+        # Deliberately not showing the exception text: keep output short and token-free.
+        raise MoodleError("Could not reach Moodle. Check your internet connection.") from None
+
+    try:
+        result = response.json()
+    except ValueError:
+        raise MoodleError("Moodle sent an unexpected (non-JSON) answer.") from None
+
+    # Moodle reports errors with HTTP 200 and an "exception" key in the body.
+    if isinstance(result, dict) and "exception" in result:
+        errorcode = result.get("errorcode", "unknown")
+        if errorcode == "invalidtoken":
+            raise TokenExpiredError(
+                "Your Moodle token has expired or is invalid. Please get a new one."
+            )
+        raise MoodleError(f"Moodle error ({errorcode}): {result.get('message', '')}")
+    return result
+
+
+def get_site_info(token: str) -> dict:
+    """Return info about the logged-in user (includes 'userid' and 'fullname')."""
+    return call_api(token, "core_webservice_get_site_info")
+
+
+def get_courses(token: str, userid: int) -> list[dict]:
+    """Return the courses the user is enrolled in, with clean shortname/fullname.
+
+    Moodle returns names with HTML entities ('&amp;' instead of '&') and sometimes
+    stray spaces; html.unescape only decodes entities, it does not parse HTML.
+    """
+    courses = call_api(token, "core_enrol_get_users_courses", userid=userid)
+    for course in courses:
+        for key in ("shortname", "fullname"):
+            course[key] = html.unescape(course.get(key, "")).strip()
+    return courses
