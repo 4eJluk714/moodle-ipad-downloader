@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Secrets: the Moodle token gives full access to the university account
+.env
+.env.*
+token*
+secrets*
+config.json
+
+# Downloaded course materials never leave the user's machine
+downloads/
+*.part
+
+# Personal Claude Code settings
+.claude/settings.local.json
