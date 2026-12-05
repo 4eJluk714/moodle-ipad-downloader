@@ -11,6 +11,7 @@ from moodle_api import (
     TokenExpiredError,
     call_api,
     extract_token,
+    get_assignments,
     get_course_contents,
     get_courses,
 )
@@ -149,3 +150,28 @@ def test_get_course_contents_unescapes_names(mock_post):
     assert sections[0]["name"] == "Woche 1 & 2"
     assert sections[0]["modules"][0]["name"] == 'Folien "VL1"'
     assert sections[1]["name"] == "Leer"
+
+
+# --- get_assignments (step 1.6) -------------------------------------------
+
+@patch("moodle_api.requests.post")
+def test_get_assignments_sends_array_param_and_unescapes(mock_post):
+    mock_post.return_value = fake_response({"courses": [
+        {"id": 5, "assignments": [{"cmid": 1, "name": "x"}]},
+        {"id": 99, "assignments": [{"cmid": 8, "name": " Blatt 1 &amp; 2 "}]},
+    ], "warnings": []})
+
+    assignments = get_assignments(FAKE_TOKEN, 99)
+
+    assert assignments == [{"cmid": 8, "name": "Blatt 1 & 2"}]
+    args, kwargs = mock_post.call_args
+    assert kwargs["data"]["courseids[0]"] == 99
+    assert kwargs["data"]["wsfunction"] == "mod_assign_get_assignments"
+    assert FAKE_TOKEN not in args[0]
+    assert "params" not in kwargs
+
+
+@patch("moodle_api.requests.post")
+def test_get_assignments_course_missing(mock_post):
+    mock_post.return_value = fake_response({"courses": [], "warnings": []})
+    assert get_assignments(FAKE_TOKEN, 99) == []

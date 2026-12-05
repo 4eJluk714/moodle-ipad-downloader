@@ -12,8 +12,10 @@ from downloader import (
     download_file,
     is_up_to_date,
     mask_token,
+    plan_assignments,
     plan_downloads,
     remove_leftover_parts,
+    write_description,
     sanitize_name,
     section_folder_name,
     unique_path,
@@ -196,13 +198,14 @@ FAKE_COURSES = [{"id": 99, "shortname": "MIKRO", "fullname": "Mikroökonomik: Wi
 
 
 @patch("downloader.requests.get")
+@patch("downloader.get_assignments", return_value=[])
 @patch("downloader.get_course_contents", return_value=FAKE_SECTIONS[:1] + [{
     "id": 5, "section": 1, "name": "Week 1", "modules": [
         {"modname": "resource", "name": "Broken", "contents": [fake_file("broken.pdf")]},
     ]}])
 @patch("downloader.get_courses", return_value=FAKE_COURSES)
 @patch("downloader.get_site_info", return_value={"userid": 42})
-def test_download_course_continues_after_error(_info, _courses, _contents, mock_get, tmp_path, capsys):
+def test_download_course_continues_after_error(_info, _courses, _contents, _assign, mock_get, tmp_path, capsys):
     def fake_get(url, **kwargs):
         if url.endswith("broken.pdf"):
             raise requests.ConnectionError(f"failed {url}?token={kwargs['params']['token']}")
@@ -288,11 +291,17 @@ ONE_SECTION = [{"id": 1, "section": 0, "name": "General", "modules": [
 COURSE_DIR_NAME = "Mikroökonomik_ WiSe 26_27"
 
 
-def run_course(mock_get, sections, tmp_path):
-    """Run download_course with mocked Moodle API calls."""
+def run_course(mock_get, sections, tmp_path, assignments=None):
+    """Run download_course with mocked Moodle API calls (none of them reach the network)."""
+    assign_mock = (
+        patch("downloader.get_assignments", side_effect=assignments)
+        if isinstance(assignments, Exception)
+        else patch("downloader.get_assignments", return_value=assignments or [])
+    )
     with patch("downloader.get_site_info", return_value={"userid": 42}), \
          patch("downloader.get_courses", return_value=FAKE_COURSES), \
-         patch("downloader.get_course_contents", return_value=sections):
+         patch("downloader.get_course_contents", return_value=sections), \
+         assign_mock:
         return download_course(FAKE_TOKEN, 99, tmp_path)
 
 
@@ -346,3 +355,143 @@ def test_leftover_part_is_removed_before_download(mock_get, tmp_path, capsys):
     assert not leftover.exists()
     assert result.new == 2
     assert "Removed 1 unfinished .part file(s)" in capsys.readouterr().out
+
+
+# --- step 1.6: pages and assignments ----------------------------------------
+
+def page(name, *contents, cmid=10):
+    return {"id": cmid, "modname": "page", "name": name, "contents": list(contents)}
+
+
+def assign_module(cmid, name="Blatt"):
+    return {"id": cmid, "modname": "assign", "name": name}  # no contents, like on Moodle
+
+
+def assignment(cmid, name, attachments=(), intro="<p>Abgabe bis Freitag</p>"):
+    return {"id": cmid + 1000, "cmid": cmid, "name": name, "intro": intro,
+            "introattachments": list(attachments)}
+
+
+def test_plan_page_html_and_images():
+    sections = [{"section": 0, "name": "General", "modules": [
+        page("Skript: Kapitel 1", fake_file("index.html"), fake_file("img.png"),
+             fake_file("deep.png", filepath="/pics/")),
+    ]}]
+    paths = [path.as_posix() for _, path in plan_downloads(sections)]
+    assert paths == [
+        "00 General/Skript_ Kapitel 1.html",
+        "00 General/Skript_ Kapitel 1_files/img.png",
+        "00 General/Skript_ Kapitel 1_files/pics/deep.png",
+    ]
+
+
+def test_plan_pages_with_same_name_get_matching_files_folder():
+    sections = [{"section": 0, "name": "General", "modules": [
+        page("Skript", fake_file("index.html"), cmid=1),
+        page("Skript", fake_file("index.html"), fake_file("img.png"), cmid=2),
+        page("Not published", cmid=3),  # no contents
+    ]}]
+    paths = [path.as_posix() for _, path in plan_downloads(sections)]
+    assert paths == [
+        "00 General/Skript.html",
+        "00 General/Skript (2).html",
+        "00 General/Skript (2)_files/img.png",
+    ]
+
+
+ASSIGN_SECTIONS = [
+    {"section": 0, "name": "General", "modules": [assign_module(7, "Ohne Anhang")]},
+    {"section": 3, "name": "Woche 3", "modules": [assign_module(8)]},
+]
+
+
+def test_plan_assignments_uses_section_of_cmid():
+    assignments = [
+        assignment(7, "Ohne Anhang"),                                      # skipped: no files
+        assignment(8, "Blatt 3: Lösung?", [fake_file("aufgabe.pdf"),
+                                            fake_file("daten.csv", filepath="/data/")]),
+        assignment(99, "Hidden", [fake_file("x.pdf")]),                   # skipped: cmid unknown
+    ]
+    downloads, descriptions = plan_assignments(assignments, ASSIGN_SECTIONS, set())
+    assert [path.as_posix() for _, path in downloads] == [
+        "03 Woche 3/Blatt 3_ Lösung_/aufgabe.pdf",
+        "03 Woche 3/Blatt 3_ Lösung_/data/daten.csv",
+    ]
+    assert [(path.as_posix(), text) for path, text in descriptions] == [
+        ("03 Woche 3/Blatt 3_ Lösung_/description.html", "<p>Abgabe bis Freitag</p>"),
+    ]
+
+
+def test_write_description_new_skipped_updated(tmp_path):
+    dest = tmp_path / "Blatt" / "description.html"
+    assert write_description(dest, "<p>Übung</p>") == "new"
+    assert dest.read_bytes().startswith(b"\xef\xbb\xbf")  # UTF-8 BOM for Safari
+    assert dest.read_text(encoding="utf-8-sig") == "<p>Übung</p>"
+    assert write_description(dest, "<p>Übung</p>") == "skipped"
+    assert write_description(dest, "<p>Übung, neu</p>") == "updated"
+    assert not (tmp_path / "Blatt" / "description.html.part").exists()
+
+
+COURSE_WITH_PAGE_AND_ASSIGN = [
+    {"section": 0, "name": "General", "modules": [page("Skript", fake_file("index.html"))]},
+    {"section": 3, "name": "Woche 3", "modules": [assign_module(8)]},
+]
+ASSIGNMENTS = [assignment(8, "Blatt", [fake_file("aufgabe.pdf")])]
+
+
+@patch("downloader.requests.get")
+def test_page_and_assignment_download_and_second_run_skips(mock_get, tmp_path, capsys):
+    mock_get.return_value = fake_get_response()
+    first = run_course(mock_get, COURSE_WITH_PAGE_AND_ASSIGN, tmp_path, ASSIGNMENTS)
+    assert (first.new, first.updated, first.skipped, first.errors) == (3, 0, 0, 0)
+    course_dir = tmp_path / COURSE_DIR_NAME
+    assert (course_dir / "00 General" / "Skript.html").read_bytes() == b"hello world"
+    assert (course_dir / "03 Woche 3" / "Blatt" / "aufgabe.pdf").exists()
+    assert (course_dir / "03 Woche 3" / "Blatt" / "description.html").exists()
+    assert "[3/3] New: 03 Woche 3/Blatt/description.html" in capsys.readouterr().out
+
+    mock_get.reset_mock()
+    second = run_course(mock_get, COURSE_WITH_PAGE_AND_ASSIGN, tmp_path, ASSIGNMENTS)
+    assert (second.new, second.updated, second.skipped, second.errors) == (0, 0, 3, 0)
+    mock_get.assert_not_called()
+
+
+@patch("downloader.requests.get")
+def test_assignment_error_does_not_stop_course(mock_get, tmp_path, capsys):
+    mock_get.return_value = fake_get_response()
+    result = run_course(mock_get, ONE_SECTION, tmp_path, MoodleError("Moodle error (accessexception)"))
+    assert result.new == 2
+    out = capsys.readouterr().out
+    assert "Could not load assignments" in out
+    assert FAKE_TOKEN not in out
+
+
+@patch("downloader.requests.get")
+def test_expired_token_while_loading_assignments_stops(mock_get, tmp_path):
+    with pytest.raises(TokenExpiredError):
+        run_course(mock_get, ONE_SECTION, tmp_path, TokenExpiredError("expired"))
+    mock_get.assert_not_called()
+
+
+# --- bugfix: Moodle sends filesize 0 for a page's index.html ----------------
+
+def test_is_up_to_date_unknown_size_compares_only_mtime(tmp_path):
+    dest = write_local(tmp_path / "Skript.html", b"x" * 681)  # real size, Moodle says 0
+    assert is_up_to_date(dest, fake_file("index.html", size=0)) is True
+    assert is_up_to_date(dest, fake_file("index.html", size=0, timemodified=FAKE_MTIME + 60)) is False
+    assert is_up_to_date(tmp_path / "missing.html", fake_file("index.html", size=0)) is False
+
+
+@patch("downloader.requests.get")
+def test_page_with_zero_filesize_is_skipped_on_second_run(mock_get, tmp_path):
+    sections = [{"section": 0, "name": "General", "modules": [
+        page("Skript", fake_file("index.html", size=0)),
+    ]}]
+    mock_get.return_value = fake_get_response()  # sends 11 bytes, not 0
+    first = run_course(mock_get, sections, tmp_path)
+    assert first.new == 1
+
+    mock_get.reset_mock()
+    second = run_course(mock_get, sections, tmp_path)
+    assert (second.new, second.updated, second.skipped) == (0, 0, 1)
+    mock_get.assert_not_called()

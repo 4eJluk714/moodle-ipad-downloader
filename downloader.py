@@ -1,7 +1,13 @@
 """Download the files of one Moodle course into Course/Section/Folder/file.
 
-Only 'resource' and 'folder' modules hold real files (seen with show_course.py);
-everything else (url, label, forum, quiz, ...) is skipped.
+Modules with real files (seen with show_course.py):
+- 'resource' and 'folder': files as they are;
+- 'page': index.html saved as '<page name>.html', its images in '<page name>_files/'
+  (the HTML is not parsed or rewritten);
+- 'assign': no contents in core_course_get_contents, so description and attachments
+  come from mod_assign_get_assignments; only assignments with attachments are saved,
+  as '<NN section>/<assignment>/description.html' plus the attachments.
+Everything else (url, label, forum, quiz, ...) is skipped.
 
 Re-runs only download new and changed files: a file is skipped when the local copy
 has the same size as Moodle's 'filesize' and its mtime equals Moodle's 'timemodified'
@@ -21,12 +27,14 @@ from moodle_api import (
     TIMEOUT_SECONDS,
     MoodleError,
     TokenExpiredError,
+    get_assignments,
     get_course_contents,
     get_courses,
     get_site_info,
 )
 
-MODULES_WITH_FILES = {"resource", "folder"}
+MODULES_WITH_FILES = {"resource", "folder", "page"}
+DESCRIPTION_FILE = "description.html"
 MAX_NAME_LENGTH = 80  # per name; keeps the whole path well under Windows' 260 limit
 CHUNK_SIZE = 64 * 1024
 # Forbidden on Windows/iPad, plus control characters (0-31)
@@ -88,33 +96,97 @@ def unique_path(path: Path, used: set[str]) -> Path:
     return candidate
 
 
-def plan_downloads(sections: list[dict]) -> list[tuple[dict, Path]]:
+def with_subfolders(folder: Path, filepath: str) -> Path:
+    """Append Moodle's filepath ('/' or '/Sub/Deeper/') to folder, sanitising each part."""
+    for part in filepath.split("/"):
+        if part:
+            folder = folder / sanitize_name(part)
+    return folder
+
+
+def plan_page(module: dict, section_dir: Path, used: set[str]) -> list[tuple[dict, Path]]:
+    """Plan a 'page': index.html -> '<name>.html', other files -> '<name>_files/...'.
+
+    The _files folder is named after the already-unique html name, so a second page
+    with the same name gets 'Name (2).html' and 'Name (2)_files' together.
+    """
+    files = [item for item in module.get("contents", []) if item.get("type") == "file"]
+    if not files:
+        return []
+    html_path = unique_path(section_dir / sanitize_name(module.get("name", "") + ".html"), used)
+    files_dir = html_path.with_name(html_path.stem + "_files")
+    planned: list[tuple[dict, Path]] = []
+    for item in files:
+        if item.get("filename") == "index.html" and item.get("filepath", "/") == "/":
+            planned.append((item, html_path))
+        else:
+            folder = with_subfolders(files_dir, item.get("filepath", "/"))
+            path = folder / sanitize_name(item.get("filename", ""))
+            planned.append((item, unique_path(path, used)))
+    return planned
+
+
+def plan_downloads(sections: list[dict], used: set[str] | None = None) -> list[tuple[dict, Path]]:
     """Return (file item, path relative to the course folder) for every file to download.
 
     Pure function: no network, no disk. Modules without contents (not published yet)
-    are skipped silently.
+    are skipped silently. Pass the same `used` set to plan_assignments so that
+    assignments and section files never get the same path.
     """
     planned: list[tuple[dict, Path]] = []
-    used: set[str] = set()
+    used = set() if used is None else used
     for section in sections:
         section_dir = Path(section_folder_name(section))
         for module in section.get("modules", []):
             modname = module.get("modname")
             if modname not in MODULES_WITH_FILES:
                 continue
+            if modname == "page":
+                planned.extend(plan_page(module, section_dir, used))
+                continue
             for item in module.get("contents", []):
                 if item.get("type") != "file":
                     continue
                 folder = section_dir
                 if modname == "folder":
-                    folder = folder / sanitize_name(module.get("name", ""))
-                    # filepath is like '/' or '/Sub/Deeper/' inside the folder
-                    for part in item.get("filepath", "/").split("/"):
-                        if part:
-                            folder = folder / sanitize_name(part)
+                    folder = with_subfolders(
+                        folder / sanitize_name(module.get("name", "")), item.get("filepath", "/")
+                    )
                 path = folder / sanitize_name(item.get("filename", ""))
                 planned.append((item, unique_path(path, used)))
     return planned
+
+
+def plan_assignments(
+    assignments: list[dict], sections: list[dict], used: set[str]
+) -> tuple[list[tuple[dict, Path]], list[tuple[Path, str]]]:
+    """Return (attachments to download, (description path, intro html) to write).
+
+    The section comes from cmid: core_course_get_contents lists each assignment as a
+    module whose 'id' is that cmid. Assignments without attachments are skipped, and so
+    are those not in the course contents (hidden from the student).
+    """
+    section_of_cmid = {
+        module.get("id"): section
+        for section in sections
+        for module in section.get("modules", [])
+    }
+    downloads: list[tuple[dict, Path]] = []
+    descriptions: list[tuple[Path, str]] = []
+    for assignment in assignments:
+        attachments = assignment.get("introattachments") or []
+        section = section_of_cmid.get(assignment.get("cmid"))
+        if not attachments or section is None:
+            continue
+        folder = Path(section_folder_name(section)) / sanitize_name(assignment.get("name", ""))
+        folder = unique_path(folder, used)
+        descriptions.append((unique_path(folder / DESCRIPTION_FILE, used), assignment.get("intro", "")))
+        for item in attachments:
+            path = with_subfolders(folder, item.get("filepath", "/")) / sanitize_name(
+                item.get("filename", "")
+            )
+            downloads.append((item, unique_path(path, used)))
+    return downloads, descriptions
 
 
 def mask_token(text: str, token: str) -> str:
@@ -142,6 +214,8 @@ def is_up_to_date(dest: Path, item: dict) -> bool:
 
     If Moodle does not send filesize/timemodified, return False: downloading again
     is safer than skipping a file that may have changed.
+    filesize == 0 means "unknown": Moodle reports 0 for a page's generated index.html
+    although the real file is larger, so then only the mtime is compared.
     """
     size = item.get("filesize")
     modified = item.get("timemodified")
@@ -151,7 +225,8 @@ def is_up_to_date(dest: Path, item: dict) -> bool:
         stat = dest.stat()
     except OSError:  # missing (or unreadable) -> download it
         return False
-    return dest.is_file() and stat.st_size == size and int(stat.st_mtime) == modified
+    size_matches = size == 0 or stat.st_size == size
+    return dest.is_file() and size_matches and int(stat.st_mtime) == modified
 
 
 def remove_leftover_parts(course_dir: Path, planned_paths: set[Path]) -> int:
@@ -199,6 +274,47 @@ def download_file(url: str, token: str, dest: Path, mtime: int | None = None) ->
             response.close()
 
 
+def write_description(path: Path, text: str) -> str:
+    """Write an assignment intro to path; return 'new', 'updated' or 'skipped'.
+
+    The intro has no filesize/timemodified, so 'up to date' means: same content.
+    Saved as UTF-8 with BOM: the intro itself stays as Moodle sent it, but without a
+    BOM or charset tag Safari on iPad may show umlauts as garbage.
+    """
+    existed = path.is_file()
+    if existed:
+        try:
+            if path.read_text(encoding="utf-8-sig") == text:
+                return "skipped"
+        except (OSError, UnicodeDecodeError):
+            pass  # unreadable -> just write it again
+    path.parent.mkdir(parents=True, exist_ok=True)
+    part = path.with_name(path.name + ".part")
+    try:
+        # newline="" keeps Moodle's line endings instead of turning \n into \r\n on Windows
+        part.write_text(text, encoding="utf-8-sig", newline="")
+        part.replace(path)
+    except OSError:
+        part.unlink(missing_ok=True)
+        raise
+    return "updated" if existed else "new"
+
+
+def load_assignments(token: str, course_id: int) -> list[dict]:
+    """Return the course's assignments, or [] with a warning if Moodle refuses.
+
+    The function may not be allowed for the token's service; that is no reason to
+    lose the rest of the course. An expired token still stops everything.
+    """
+    try:
+        return get_assignments(token, course_id)
+    except TokenExpiredError:
+        raise
+    except MoodleError as error:
+        print(f"Could not load assignments (skipping them): {error}")
+        return []
+
+
 def find_course_name(token: str, course_id: int) -> str:
     """Return the course fullname (core_course_get_contents does not include it)."""
     info = get_site_info(token)
@@ -220,16 +336,22 @@ def download_course(token: str, course_id: int, target_dir: Path) -> DownloadRes
     Files that are already up to date (see is_up_to_date) are skipped.
     """
     course_dir = target_dir / sanitize_name(find_course_name(token, course_id))
-    planned = plan_downloads(get_course_contents(token, course_id))
+    sections = get_course_contents(token, course_id)
+    used: set[str] = set()
+    planned = plan_downloads(sections, used)
+    assign_files, descriptions = plan_assignments(load_assignments(token, course_id), sections, used)
+    planned += assign_files
     result = DownloadResult()
+    total = len(planned) + len(descriptions)
 
-    removed = remove_leftover_parts(course_dir, {course_dir / path for _, path in planned})
+    keep = {course_dir / path for _, path in planned} | {course_dir / path for path, _ in descriptions}
+    removed = remove_leftover_parts(course_dir, keep)
     if removed:
         print(f"Removed {removed} unfinished .part file(s) from an earlier run.")
 
     for number, (item, relative_path) in enumerate(planned, start=1):
         dest = course_dir / relative_path
-        prefix = f"[{number}/{len(planned)}]"
+        prefix = f"[{number}/{total}]"
         label = relative_path.as_posix()
         if is_up_to_date(dest, item):
             result.skipped += 1
@@ -253,4 +375,23 @@ def download_course(token: str, course_id: int, target_dir: Path) -> DownloadRes
             else:
                 result.new += 1
                 print(f"{prefix} New: {label} ({format_mb(size)})")
+
+    for number, (relative_path, text) in enumerate(descriptions, start=len(planned) + 1):
+        prefix = f"[{number}/{total}]"
+        label = relative_path.as_posix()
+        try:
+            status = write_description(course_dir / relative_path, text)
+        except OSError as error:
+            result.errors += 1
+            print(f"{prefix} Failed: {label}: {mask_token(str(error), token)}")
+            continue
+        if status == "skipped":
+            result.skipped += 1
+            print(f"{prefix} Skipped (up to date): {label}")
+        elif status == "updated":
+            result.updated += 1
+            print(f"{prefix} Updated: {label}")
+        else:
+            result.new += 1
+            print(f"{prefix} New: {label}")
     return result

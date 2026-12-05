@@ -112,3 +112,19 @@ def get_course_contents(token: str, course_id: int) -> list[dict]:
         for module in section.get("modules", []):
             module["name"] = html.unescape(module.get("name", "")).strip()
     return sections
+
+
+def get_assignments(token: str, course_id: int) -> list[dict]:
+    """Return the assignments of one course (with 'cmid', 'intro', 'introattachments').
+
+    Moodle expects arrays as 'courseids[0]=...'; a Python list would be sent by
+    requests as 'courseids=...', which Moodle rejects.
+    """
+    result = call_api(token, "mod_assign_get_assignments", **{"courseids[0]": course_id})
+    for course in result.get("courses", []):
+        if course.get("id") == course_id:
+            assignments = course.get("assignments", [])
+            for assignment in assignments:
+                assignment["name"] = html.unescape(assignment.get("name", "")).strip()
+            return assignments
+    return []
