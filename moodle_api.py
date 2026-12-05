@@ -98,3 +98,17 @@ def get_courses(token: str, userid: int) -> list[dict]:
         for key in ("shortname", "fullname"):
             course[key] = html.unescape(course.get(key, "")).strip()
     return courses
+
+
+def get_course_contents(token: str, course_id: int) -> list[dict]:
+    """Return the sections of a course; each section has a 'modules' list.
+
+    Each module may have a 'contents' list (files, URLs). Nothing is downloaded here.
+    """
+    sections = call_api(token, "core_course_get_contents", courseid=course_id)
+    # Same reason as get_courses: names come with HTML entities ('&amp;')
+    for section in sections:
+        section["name"] = html.unescape(section.get("name", "")).strip()
+        for module in section.get("modules", []):
+            module["name"] = html.unescape(module.get("name", "")).strip()
+    return sections

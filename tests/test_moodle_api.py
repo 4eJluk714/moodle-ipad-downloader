@@ -6,7 +6,14 @@ import pytest
 import requests
 
 import moodle_api
-from moodle_api import MoodleError, TokenExpiredError, call_api, extract_token, get_courses
+from moodle_api import (
+    MoodleError,
+    TokenExpiredError,
+    call_api,
+    extract_token,
+    get_course_contents,
+    get_courses,
+)
 
 FAKE_TOKEN = "FAKE_TOKEN_123"
 FAKE_B64 = base64.b64encode(f"FAKE_SIG:::{FAKE_TOKEN}:::FAKE_PRIVATE".encode()).decode()
@@ -115,3 +122,30 @@ def test_get_courses_decodes_entities_and_strips_spaces(mock_post):
     assert courses[0]["fullname"] == "Mikro- & Makroökonomik"
     assert courses[1]["fullname"] == 'Statistik "II" <WiSe>'
     assert courses[1]["id"] == 2  # other fields untouched
+
+
+# --- get_course_contents ---------------------------------------------------
+
+@patch("moodle_api.requests.post")
+def test_get_course_contents_sends_courseid(mock_post):
+    mock_post.return_value = fake_response([])
+    get_course_contents(FAKE_TOKEN, 1234)
+    data = mock_post.call_args.kwargs["data"]
+    assert data["wsfunction"] == "core_course_get_contents"
+    assert data["courseid"] == 1234
+
+
+@patch("moodle_api.requests.post")
+def test_get_course_contents_unescapes_names(mock_post):
+    mock_post.return_value = fake_response([
+        {"id": 1, "name": " Woche 1 &amp; 2 ", "modules": [
+            {"id": 10, "modname": "resource", "name": "Folien &quot;VL1&quot;", "contents": []},
+        ]},
+        {"id": 2, "name": "Leer"},  # section without 'modules' must not crash
+    ])
+
+    sections = get_course_contents(FAKE_TOKEN, 1234)
+
+    assert sections[0]["name"] == "Woche 1 & 2"
+    assert sections[0]["modules"][0]["name"] == 'Folien "VL1"'
+    assert sections[1]["name"] == "Leer"
