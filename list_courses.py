@@ -3,11 +3,11 @@
 Usage (in a terminal opened in this folder):
     py list_courses.py
 
-The token is entered hidden at runtime and is neither saved nor printed.
+On the first run the token is entered hidden and saved in the Windows Credential
+Manager; later runs reuse it. It is never printed. To delete it: py auth.py --forget
 """
-import getpass
-
-from moodle_api import MoodleError, extract_token, get_courses, get_site_info
+from auth import get_token
+from moodle_api import MoodleError, get_courses, get_site_info
 
 
 def print_table(courses: list[dict]) -> None:
@@ -27,10 +27,7 @@ def print_table(courses: list[dict]) -> None:
 
 
 def main() -> None:
-    pasted = getpass.getpass("Paste the moodledl://token=... text, then press Enter: ").strip()
-    print(f"Received {len(pasted)} characters.")
-
-    token = extract_token(pasted)
+    token = get_token()
     info = get_site_info(token)
     courses = get_courses(token, info["userid"])
     courses.sort(key=lambda c: c["fullname"].casefold())
