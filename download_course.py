@@ -33,8 +33,8 @@ def main() -> None:
     token = get_token()
     result = download_course(token, course_id, DOWNLOADS_DIR)
     print(
-        f"\nDone: downloaded {result.files} files, {format_mb(result.bytes)}, "
-        f"errors: {result.errors}"
+        f"\nDone: {result.new} new, {result.updated} updated, {result.skipped} skipped, "
+        f"{result.errors} errors ({format_mb(result.bytes)} downloaded)"
     )
     print(f"Saved in: {DOWNLOADS_DIR}")
 

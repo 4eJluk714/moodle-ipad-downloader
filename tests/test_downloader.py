@@ -1,4 +1,5 @@
 """Unit tests for downloader on fake course data. No network: requests.get is mocked."""
+import os
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -9,8 +10,10 @@ from downloader import (
     DownloadError,
     download_course,
     download_file,
+    is_up_to_date,
     mask_token,
     plan_downloads,
+    remove_leftover_parts,
     sanitize_name,
     section_folder_name,
     unique_path,
@@ -21,9 +24,13 @@ FAKE_TOKEN = "FAKE_TOKEN_123"
 URL = "https://moodle.example/webservice/pluginfile.php/1/mod_resource/content/1/"
 
 
-def fake_file(filename, filepath="/", size=10):
+FAKE_MTIME = 1_760_000_000  # Moodle's timemodified (Unix seconds), Oct 2025
+
+
+def fake_file(filename, filepath="/", size=11, timemodified=FAKE_MTIME):
+    # size 11 = len(b"hello world"), what fake_get_response sends
     return {"type": "file", "filename": filename, "filepath": filepath,
-            "filesize": size, "fileurl": URL + filename}
+            "filesize": size, "timemodified": timemodified, "fileurl": URL + filename}
 
 
 FAKE_SECTIONS = [
@@ -205,7 +212,8 @@ def test_download_course_continues_after_error(_info, _courses, _contents, mock_
 
     result = download_course(FAKE_TOKEN, 99, tmp_path)
 
-    assert (result.files, result.bytes, result.errors) == (2, 22, 1)
+    assert (result.new, result.updated, result.skipped, result.errors) == (2, 0, 0, 1)
+    assert result.bytes == 22
     course_dir = tmp_path / "Mikroökonomik_ WiSe 26_27"
     assert (course_dir / "00 General" / "folie1.pdf").read_bytes() == b"hello world"
     assert (course_dir / "00 General" / "folie1_notes.pdf").exists()
@@ -219,3 +227,122 @@ def test_download_course_continues_after_error(_info, _courses, _contents, mock_
 def test_download_course_unknown_course(_info, _courses, tmp_path):
     with pytest.raises(MoodleError, match="not in your course list"):
         download_course(FAKE_TOKEN, 12345, tmp_path)
+
+
+# --- step 1.5: re-runs download only new and changed files -----------------
+
+def write_local(path: Path, data: bytes = b"hello world", mtime: int = FAKE_MTIME) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    os.utime(path, (mtime, mtime))
+    return path
+
+
+def test_is_up_to_date_same_size_and_mtime(tmp_path):
+    dest = write_local(tmp_path / "a.pdf")
+    assert is_up_to_date(dest, fake_file("a.pdf")) is True
+
+
+def test_is_up_to_date_false_cases(tmp_path):
+    dest = write_local(tmp_path / "a.pdf")
+    assert is_up_to_date(dest, fake_file("a.pdf", size=12)) is False
+    assert is_up_to_date(dest, fake_file("a.pdf", timemodified=FAKE_MTIME + 60)) is False
+    assert is_up_to_date(tmp_path / "missing.pdf", fake_file("missing.pdf")) is False
+
+
+def test_is_up_to_date_without_moodle_metadata_downloads_again(tmp_path):
+    dest = write_local(tmp_path / "a.pdf")
+    item = fake_file("a.pdf")
+    del item["timemodified"]
+    assert is_up_to_date(dest, item) is False
+    item = fake_file("a.pdf")
+    del item["filesize"]
+    assert is_up_to_date(dest, item) is False
+
+
+@patch("downloader.requests.get")
+def test_download_file_sets_mtime(mock_get, tmp_path):
+    mock_get.return_value = fake_get_response()
+    dest = tmp_path / "a.pdf"
+    download_file(URL, FAKE_TOKEN, dest, FAKE_MTIME)
+    assert int(dest.stat().st_mtime) == FAKE_MTIME
+
+
+def test_remove_leftover_parts_keeps_real_moodle_part_files(tmp_path):
+    leftover = write_local(tmp_path / "00 General" / "folie1.pdf.part", b"half")
+    real = write_local(tmp_path / "00 General" / "archive.part")  # Moodle's own name
+    assert remove_leftover_parts(tmp_path, {real}) == 1
+    assert not leftover.exists()
+    assert real.exists()
+
+
+def test_remove_leftover_parts_missing_course_dir(tmp_path):
+    assert remove_leftover_parts(tmp_path / "not yet", set()) == 0
+
+
+ONE_SECTION = [{"id": 1, "section": 0, "name": "General", "modules": [
+    {"modname": "resource", "name": "Slides", "contents": [
+        fake_file("folie1.pdf"), fake_file("folie2.pdf"),
+    ]},
+]}]
+COURSE_DIR_NAME = "Mikroökonomik_ WiSe 26_27"
+
+
+def run_course(mock_get, sections, tmp_path):
+    """Run download_course with mocked Moodle API calls."""
+    with patch("downloader.get_site_info", return_value={"userid": 42}), \
+         patch("downloader.get_courses", return_value=FAKE_COURSES), \
+         patch("downloader.get_course_contents", return_value=sections):
+        return download_course(FAKE_TOKEN, 99, tmp_path)
+
+
+@patch("downloader.requests.get")
+def test_second_run_skips_everything(mock_get, tmp_path, capsys):
+    mock_get.return_value = fake_get_response()
+    first = run_course(mock_get, ONE_SECTION, tmp_path)
+    assert (first.new, first.updated, first.skipped, first.errors) == (2, 0, 0, 0)
+
+    mock_get.reset_mock()
+    second = run_course(mock_get, ONE_SECTION, tmp_path)
+    assert (second.new, second.updated, second.skipped, second.errors) == (0, 0, 2, 0)
+    assert second.bytes == 0
+    mock_get.assert_not_called()
+    assert "Skipped (up to date): 00 General/folie1.pdf" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("changed", [
+    {"timemodified": FAKE_MTIME + 3600},  # re-uploaded on Moodle
+    {"size": 999},                        # different size
+])
+@patch("downloader.requests.get")
+def test_changed_file_is_downloaded_again(mock_get, tmp_path, changed):
+    course_dir = tmp_path / COURSE_DIR_NAME / "00 General"
+    write_local(course_dir / "folie1.pdf")  # up to date
+    write_local(course_dir / "folie2.pdf", b"old version")
+    sections = [{"id": 1, "section": 0, "name": "General", "modules": [
+        {"modname": "resource", "name": "Slides", "contents": [
+            fake_file("folie1.pdf"), fake_file("folie2.pdf", **changed),
+        ]},
+    ]}]
+    mock_get.return_value = fake_get_response()
+
+    result = run_course(mock_get, sections, tmp_path)
+
+    assert (result.new, result.updated, result.skipped, result.errors) == (0, 1, 1, 0)
+    assert (course_dir / "folie2.pdf").read_bytes() == b"hello world"
+    expected_mtime = changed.get("timemodified", FAKE_MTIME)
+    assert int((course_dir / "folie2.pdf").stat().st_mtime) == expected_mtime
+    assert mock_get.call_count == 1
+
+
+@patch("downloader.requests.get")
+def test_leftover_part_is_removed_before_download(mock_get, tmp_path, capsys):
+    course_dir = tmp_path / COURSE_DIR_NAME / "00 General"
+    leftover = write_local(course_dir / "folie1.pdf.part", b"half")
+    mock_get.return_value = fake_get_response()
+
+    result = run_course(mock_get, ONE_SECTION, tmp_path)
+
+    assert not leftover.exists()
+    assert result.new == 2
+    assert "Removed 1 unfinished .part file(s)" in capsys.readouterr().out

@@ -3,9 +3,14 @@
 Only 'resource' and 'folder' modules hold real files (seen with show_course.py);
 everything else (url, label, forum, quiz, ...) is skipped.
 
+Re-runs only download new and changed files: a file is skipped when the local copy
+has the same size as Moodle's 'filesize' and its mtime equals Moodle's 'timemodified'
+(set with os.utime after each download). No database or manifest needed.
+
 Security: file downloads (webservice/pluginfile.php) need the token as a URL
 parameter, so any error text from requests is masked before it is shown.
 """
+import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -34,9 +39,11 @@ class DownloadError(MoodleError):
 
 @dataclass
 class DownloadResult:
-    files: int = 0
-    bytes: int = 0
+    new: int = 0
+    updated: int = 0
+    skipped: int = 0
     errors: int = 0
+    bytes: int = 0  # downloaded in this run (skipped files do not count)
 
 
 def sanitize_name(name: str, max_length: int = MAX_NAME_LENGTH) -> str:
@@ -130,11 +137,44 @@ def check_not_error_response(response, dest: Path) -> None:
     raise DownloadError(f"Moodle error ({errorcode})")
 
 
-def download_file(url: str, token: str, dest: Path) -> int:
+def is_up_to_date(dest: Path, item: dict) -> bool:
+    """Return True if dest already matches the Moodle file (same size and mtime).
+
+    If Moodle does not send filesize/timemodified, return False: downloading again
+    is safer than skipping a file that may have changed.
+    """
+    size = item.get("filesize")
+    modified = item.get("timemodified")
+    if size is None or not modified:
+        return False
+    try:
+        stat = dest.stat()
+    except OSError:  # missing (or unreadable) -> download it
+        return False
+    return dest.is_file() and stat.st_size == size and int(stat.st_mtime) == modified
+
+
+def remove_leftover_parts(course_dir: Path, planned_paths: set[Path]) -> int:
+    """Delete '*.part' files left by interrupted runs; return how many were removed.
+
+    A file that Moodle itself calls 'something.part' is in planned_paths and is kept.
+    """
+    if not course_dir.is_dir():
+        return 0
+    removed = 0
+    for part in course_dir.rglob("*.part"):
+        if part.is_file() and part not in planned_paths:
+            part.unlink(missing_ok=True)
+            removed += 1
+    return removed
+
+
+def download_file(url: str, token: str, dest: Path, mtime: int | None = None) -> int:
     """Download url to dest and return the number of bytes written.
 
     Writes to 'dest.part' first and renames at the end, so a broken download never
-    looks like a complete file.
+    looks like a complete file. If mtime is given (Moodle's timemodified), it is set
+    on the .part before the rename, so a finished file always carries it.
     """
     part = dest.with_name(dest.name + ".part")
     response = None
@@ -147,6 +187,8 @@ def download_file(url: str, token: str, dest: Path) -> int:
             for chunk in response.iter_content(CHUNK_SIZE):
                 file.write(chunk)
                 written += len(chunk)
+        if mtime:
+            os.utime(part, (mtime, mtime))  # (access time, modification time)
         part.replace(dest)  # replace, not rename: rename fails on Windows if dest exists
         return written
     except (requests.RequestException, OSError) as error:
@@ -173,25 +215,42 @@ def format_mb(num_bytes: int) -> str:
 
 
 def download_course(token: str, course_id: int, target_dir: Path) -> DownloadResult:
-    """Download all files of one course into target_dir/<course name>/..."""
+    """Download new and changed files of one course into target_dir/<course name>/...
+
+    Files that are already up to date (see is_up_to_date) are skipped.
+    """
     course_dir = target_dir / sanitize_name(find_course_name(token, course_id))
     planned = plan_downloads(get_course_contents(token, course_id))
     result = DownloadResult()
 
+    removed = remove_leftover_parts(course_dir, {course_dir / path for _, path in planned})
+    if removed:
+        print(f"Removed {removed} unfinished .part file(s) from an earlier run.")
+
     for number, (item, relative_path) in enumerate(planned, start=1):
         dest = course_dir / relative_path
+        prefix = f"[{number}/{len(planned)}]"
         label = relative_path.as_posix()
+        if is_up_to_date(dest, item):
+            result.skipped += 1
+            print(f"{prefix} Skipped (up to date): {label}")
+            continue
+        existed = dest.exists()
         try:
             dest.parent.mkdir(parents=True, exist_ok=True)
-            size = download_file(item["fileurl"], token, dest)
+            size = download_file(item["fileurl"], token, dest, item.get("timemodified"))
         except DownloadError as error:
             result.errors += 1
-            print(f"[{number}/{len(planned)}] Failed: {label}: {error}")
+            print(f"{prefix} Failed: {label}: {error}")
         except OSError as error:  # e.g. folder cannot be created
             result.errors += 1
-            print(f"[{number}/{len(planned)}] Failed: {label}: {mask_token(str(error), token)}")
+            print(f"{prefix} Failed: {label}: {mask_token(str(error), token)}")
         else:
-            result.files += 1
             result.bytes += size
-            print(f"[{number}/{len(planned)}] {label} ({format_mb(size)})")
+            if existed:
+                result.updated += 1
+                print(f"{prefix} Updated: {label} ({format_mb(size)})")
+            else:
+                result.new += 1
+                print(f"{prefix} New: {label} ({format_mb(size)})")
     return result
