@@ -7,12 +7,14 @@ import base64
 import binascii
 import html
 import re
+import time
 
 import requests
 
 MOODLE_URL = "https://moodle.hu-berlin.de"
 REST_URL = MOODLE_URL + "/webservice/rest/server.php"
 TIMEOUT_SECONDS = 30
+RETRY_DELAY_SECONDS = 2.5  # pause before the one retry after a timeout / lost connection
 
 
 class MoodleError(Exception):
@@ -47,6 +49,13 @@ def extract_token(pasted: str) -> str:
     return parts[1]
 
 
+def post_once(data: dict) -> requests.Response:
+    """One POST to the REST endpoint; requests exceptions go to the caller."""
+    response = requests.post(REST_URL, data=data, timeout=TIMEOUT_SECONDS)
+    response.raise_for_status()
+    return response
+
+
 def call_api(token: str, function: str, **params) -> dict | list:
     """Call a Moodle web service function and return the decoded JSON.
 
@@ -59,12 +68,30 @@ def call_api(token: str, function: str, **params) -> dict | list:
         "moodlewsrestformat": "json",
         **params,
     }
+    # Messages name the function (not secret) but never show the exception text:
+    # short output, and no chance of leaking the token.
     try:
-        response = requests.post(REST_URL, data=data, timeout=TIMEOUT_SECONDS)
-        response.raise_for_status()
+        try:
+            response = post_once(data)
+        except (requests.Timeout, requests.ConnectionError):
+            # Temporary problems (Wi-Fi hiccup, slow server): one retry after a pause.
+            # HTTP errors are not retried: a second try would get the same answer.
+            time.sleep(RETRY_DELAY_SECONDS)
+            response = post_once(data)
+    # Timeout first: ConnectTimeout is also a ConnectionError
+    except requests.Timeout:
+        raise MoodleError(
+            f"Moodle did not answer in time ({function}). The server may be slow; try again later."
+        ) from None
+    except requests.ConnectionError:
+        raise MoodleError(
+            f"Could not reach Moodle ({function}). Check your internet connection."
+        ) from None
+    except requests.HTTPError as error:
+        status = error.response.status_code if error.response is not None else "?"
+        raise MoodleError(f"Moodle answered with HTTP {status} ({function}).") from None
     except requests.RequestException:
-        # Deliberately not showing the exception text: keep output short and token-free.
-        raise MoodleError("Could not reach Moodle. Check your internet connection.") from None
+        raise MoodleError(f"Network error while calling Moodle ({function}).") from None
 
     try:
         result = response.json()
@@ -87,13 +114,24 @@ def get_site_info(token: str) -> dict:
     return call_api(token, "core_webservice_get_site_info")
 
 
-def get_courses(token: str, userid: int) -> list[dict]:
-    """Return the courses the user is enrolled in, with clean shortname/fullname.
+def get_enrolled_courses(token: str, classification: str = "all") -> list[dict]:
+    """Return the user's courses for one dashboard filter, with clean shortname/fullname.
+
+    classification: the Moodle Dashboard filter: 'all' (past, current and future, but
+    not hidden), 'allincludinghidden' (also the courses hidden on the Dashboard),
+    'inprogress', 'past', 'future'.
+    limit=0 means "no limit", so one call returns all courses.
 
     Moodle returns names with HTML entities ('&amp;' instead of '&') and sometimes
     stray spaces; html.unescape only decodes entities, it does not parse HTML.
     """
-    courses = call_api(token, "core_enrol_get_users_courses", userid=userid)
+    result = call_api(
+        token,
+        "core_course_get_enrolled_courses_by_timeline_classification",
+        classification=classification,
+        limit=0,
+    )
+    courses = result.get("courses", [])
     for course in courses:
         for key in ("shortname", "fullname"):
             course[key] = html.unescape(course.get(key, "")).strip()
@@ -106,7 +144,7 @@ def get_course_contents(token: str, course_id: int) -> list[dict]:
     Each module may have a 'contents' list (files, URLs). Nothing is downloaded here.
     """
     sections = call_api(token, "core_course_get_contents", courseid=course_id)
-    # Same reason as get_courses: names come with HTML entities ('&amp;')
+    # Same reason as get_enrolled_courses: names come with HTML entities ('&amp;')
     for section in sections:
         section["name"] = html.unescape(section.get("name", "")).strip()
         for module in section.get("modules", []):

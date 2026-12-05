@@ -47,10 +47,11 @@ def forget_token() -> bool:
     return True
 
 
-def ask_for_token() -> str:
+def ask_for_token() -> tuple[str, dict]:
     """Ask for the moodledl://token=... text until a token that Moodle accepts is given.
 
-    Input is hidden. Ctrl+C cancels (KeyboardInterrupt goes to the caller).
+    Returns (token, site info). Input is hidden. Ctrl+C cancels (KeyboardInterrupt
+    goes to the caller).
     """
     while True:
         pasted = getpass.getpass("Paste the moodledl://token=... text, then press Enter: ").strip()
@@ -61,30 +62,33 @@ def ask_for_token() -> str:
             print(error)
             continue
         try:
-            get_site_info(token)  # proves the token works before we save it
+            info = get_site_info(token)  # proves the token works before we save it
         except TokenExpiredError:
             print("Moodle rejected this token. Get a fresh one and try again.")
             continue
         # Other MoodleErrors (e.g. no network) propagate: asking again would not help.
-        return token
+        return token, info
 
 
-def get_token() -> str:
-    """Return a working token: the saved one, or a new one asked from the user and saved."""
+def get_token() -> tuple[str, dict]:
+    """Return (working token, site info): the saved token, or a new one asked and saved.
+
+    The site info comes from the check that the token works, so callers that need
+    'userid' or 'fullname' do not have to call get_site_info a second time.
+    """
     token = load_token()
     if token:
         try:
-            get_site_info(token)
-            return token
+            return token, get_site_info(token)
         except TokenExpiredError:
             # Only delete on invalidtoken; on a network error the token may still be fine.
             print("Your saved Moodle token has expired. Please paste a new one.")
             forget_token()
 
-    token = ask_for_token()
+    token, info = ask_for_token()
     save_token(token)
     print("Token saved in the Windows Credential Manager.")
-    return token
+    return token, info
 
 
 def main() -> None:

@@ -13,11 +13,18 @@ from moodle_api import (
     extract_token,
     get_assignments,
     get_course_contents,
-    get_courses,
+    get_enrolled_courses,
 )
 
 FAKE_TOKEN = "FAKE_TOKEN_123"
 FAKE_B64 = base64.b64encode(f"FAKE_SIG:::{FAKE_TOKEN}:::FAKE_PRIVATE".encode()).decode()
+
+
+@pytest.fixture(autouse=True)
+def no_retry_pause():
+    """Tests must not really wait RETRY_DELAY_SECONDS; the mock records the pauses."""
+    with patch("moodle_api.time.sleep") as sleep:
+        yield sleep
 
 
 def fake_response(json_body):
@@ -102,27 +109,71 @@ def test_call_api_other_moodle_error(mock_post):
 
 
 @patch("moodle_api.requests.post")
-def test_call_api_no_network(mock_post):
-    mock_post.side_effect = requests.ConnectionError("connection failed")
-    with pytest.raises(MoodleError, match="internet"):
-        call_api(FAKE_TOKEN, "core_webservice_get_site_info")
+def test_call_api_no_network_retries_once_then_names_function(mock_post, no_retry_pause):
+    mock_post.side_effect = requests.ConnectionError(f"connection failed token={FAKE_TOKEN}")
+    with pytest.raises(MoodleError) as info:
+        call_api(FAKE_TOKEN, "core_course_get_contents", courseid=5)
+    message = str(info.value)
+    assert message == ("Could not reach Moodle (core_course_get_contents). "
+                       "Check your internet connection.")
+    assert FAKE_TOKEN not in message
+    assert mock_post.call_count == 2
+    no_retry_pause.assert_called_once_with(2.5)
 
-
-# --- get_courses -----------------------------------------------------------
 
 @patch("moodle_api.requests.post")
-def test_get_courses_decodes_entities_and_strips_spaces(mock_post):
-    mock_post.return_value = fake_response([
+def test_call_api_timeout_then_success(mock_post, no_retry_pause):
+    mock_post.side_effect = [requests.ReadTimeout("slow"), fake_response({"userid": 42})]
+    assert call_api(FAKE_TOKEN, "core_webservice_get_site_info") == {"userid": 42}
+    assert mock_post.call_count == 2
+    assert no_retry_pause.call_count == 1
+
+
+@patch("moodle_api.requests.post")
+def test_call_api_two_timeouts_say_timeout_not_no_internet(mock_post):
+    # ConnectTimeout is also a ConnectionError: it must still be reported as a timeout
+    mock_post.side_effect = requests.ConnectTimeout("slow")
+    with pytest.raises(MoodleError, match=r"did not answer in time \(core_webservice_get_site_info\)"):
+        call_api(FAKE_TOKEN, "core_webservice_get_site_info")
+    assert mock_post.call_count == 2
+
+
+@patch("moodle_api.requests.post")
+def test_call_api_http_error_is_not_retried(mock_post, no_retry_pause):
+    response = MagicMock(status_code=503)
+    response.raise_for_status.side_effect = requests.HTTPError("503", response=response)
+    mock_post.return_value = response
+    with pytest.raises(MoodleError, match=r"HTTP 503 \(core_course_get_contents\)"):
+        call_api(FAKE_TOKEN, "core_course_get_contents", courseid=5)
+    assert mock_post.call_count == 1
+    no_retry_pause.assert_not_called()
+
+
+# --- get_enrolled_courses --------------------------------------------------
+
+@patch("moodle_api.requests.post")
+def test_get_enrolled_courses_decodes_entities_and_strips_spaces(mock_post):
+    mock_post.return_value = fake_response({"nextoffset": 2, "courses": [
         {"id": 1, "shortname": "  MIKRO&amp;MAKRO ", "fullname": " Mikro- &amp; Makroökonomik  "},
         {"id": 2, "shortname": "STAT", "fullname": "Statistik &quot;II&quot; &lt;WiSe&gt;"},
-    ])
+    ]})
 
-    courses = get_courses(FAKE_TOKEN, userid=42)
+    courses = get_enrolled_courses(FAKE_TOKEN)
 
     assert courses[0]["shortname"] == "MIKRO&MAKRO"
     assert courses[0]["fullname"] == "Mikro- & Makroökonomik"
     assert courses[1]["fullname"] == 'Statistik "II" <WiSe>'
     assert courses[1]["id"] == 2  # other fields untouched
+
+
+@patch("moodle_api.requests.post")
+def test_get_enrolled_courses_sends_classification_without_limit(mock_post):
+    mock_post.return_value = fake_response({"courses": []})
+    assert get_enrolled_courses(FAKE_TOKEN, "allincludinghidden") == []
+    data = mock_post.call_args.kwargs["data"]
+    assert data["wsfunction"] == "core_course_get_enrolled_courses_by_timeline_classification"
+    assert data["classification"] == "allincludinghidden"
+    assert data["limit"] == 0
 
 
 # --- get_course_contents ---------------------------------------------------

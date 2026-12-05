@@ -26,6 +26,13 @@ FAKE_TOKEN = "FAKE_TOKEN_123"
 URL = "https://moodle.example/webservice/pluginfile.php/1/mod_resource/content/1/"
 
 
+@pytest.fixture(autouse=True)
+def no_retry_pause():
+    """Tests must not really wait RETRY_DELAY_SECONDS; the mock records the pauses."""
+    with patch("downloader.time.sleep") as sleep:
+        yield sleep
+
+
 FAKE_MTIME = 1_760_000_000  # Moodle's timemodified (Unix seconds), Oct 2025
 
 
@@ -175,10 +182,42 @@ def test_download_file_error_hides_token_and_removes_part(mock_get, tmp_path):
 
     with pytest.raises(DownloadError) as info:
         download_file(URL, FAKE_TOKEN, dest)
-    assert FAKE_TOKEN not in str(info.value)
-    assert "token=***" in str(info.value)
+    assert str(info.value) == "connection lost, will retry next run"  # no raw requests text
+    assert mock_get.call_count == 2  # one retry
     assert not dest.exists()
     assert not (tmp_path / "folie1.pdf.part").exists()
+
+
+@patch("downloader.requests.get")
+def test_download_file_retries_once_after_timeout(mock_get, tmp_path, no_retry_pause):
+    mock_get.side_effect = [requests.ReadTimeout(f"{URL}?token={FAKE_TOKEN}"), fake_get_response()]
+    dest = tmp_path / "folie1.pdf"
+    assert download_file(URL, FAKE_TOKEN, dest) == 11
+    assert dest.read_bytes() == b"hello world"
+    no_retry_pause.assert_called_once_with(2.5)
+
+
+@patch("downloader.requests.get")
+def test_download_file_two_timeouts_give_short_error(mock_get, tmp_path, no_retry_pause):
+    mock_get.side_effect = requests.ConnectTimeout(f"{URL}?token={FAKE_TOKEN}")
+    with pytest.raises(DownloadError) as info:
+        download_file(URL, FAKE_TOKEN, tmp_path / "folie1.pdf")
+    assert str(info.value) == "timeout, will retry next run"
+    assert mock_get.call_count == 2
+    assert no_retry_pause.call_count == 1
+
+
+@patch("downloader.requests.get")
+def test_download_file_http_error_is_not_retried(mock_get, tmp_path, no_retry_pause):
+    response = fake_get_response()
+    response.status_code = 404
+    response.raise_for_status.side_effect = requests.HTTPError(
+        f"404 Not Found for url: {URL}?token={FAKE_TOKEN}", response=response)
+    mock_get.return_value = response
+    with pytest.raises(DownloadError, match=r"^HTTP 404$"):
+        download_file(URL, FAKE_TOKEN, tmp_path / "folie1.pdf")
+    assert mock_get.call_count == 1
+    no_retry_pause.assert_not_called()
 
 
 @patch("downloader.requests.get")
@@ -194,7 +233,7 @@ def test_download_file_expired_token(mock_get, tmp_path):
 
 # --- download_course -------------------------------------------------------
 
-FAKE_COURSES = [{"id": 99, "shortname": "MIKRO", "fullname": "Mikroökonomik: WiSe 26/27"}]
+FAKE_COURSE = {"id": 99, "shortname": "MIKRO", "fullname": "Mikroökonomik: WiSe 26/27"}
 
 
 @patch("downloader.requests.get")
@@ -203,17 +242,15 @@ FAKE_COURSES = [{"id": 99, "shortname": "MIKRO", "fullname": "Mikroökonomik: Wi
     "id": 5, "section": 1, "name": "Week 1", "modules": [
         {"modname": "resource", "name": "Broken", "contents": [fake_file("broken.pdf")]},
     ]}])
-@patch("downloader.get_courses", return_value=FAKE_COURSES)
-@patch("downloader.get_site_info", return_value={"userid": 42})
-def test_download_course_continues_after_error(_info, _courses, _contents, _assign, mock_get, tmp_path, capsys):
+def test_download_course_continues_after_error(_contents, _assign, mock_get, tmp_path, capsys):
     def fake_get(url, **kwargs):
         if url.endswith("broken.pdf"):
-            raise requests.ConnectionError(f"failed {url}?token={kwargs['params']['token']}")
+            raise requests.ReadTimeout(f"failed {url}?token={kwargs['params']['token']}")
         return fake_get_response()
 
     mock_get.side_effect = fake_get
 
-    result = download_course(FAKE_TOKEN, 99, tmp_path)
+    result = download_course(FAKE_TOKEN, FAKE_COURSE, tmp_path)
 
     assert (result.new, result.updated, result.skipped, result.errors) == (2, 0, 0, 1)
     assert result.bytes == 22
@@ -221,15 +258,8 @@ def test_download_course_continues_after_error(_info, _courses, _contents, _assi
     assert (course_dir / "00 General" / "folie1.pdf").read_bytes() == b"hello world"
     assert (course_dir / "00 General" / "folie1_notes.pdf").exists()
     out = capsys.readouterr().out
-    assert "Failed: 01 Week 1/broken.pdf" in out
+    assert "Failed (timeout, will retry next run): 01 Week 1/broken.pdf" in out
     assert FAKE_TOKEN not in out
-
-
-@patch("downloader.get_courses", return_value=FAKE_COURSES)
-@patch("downloader.get_site_info", return_value={"userid": 42})
-def test_download_course_unknown_course(_info, _courses, tmp_path):
-    with pytest.raises(MoodleError, match="not in your course list"):
-        download_course(FAKE_TOKEN, 12345, tmp_path)
 
 
 # --- step 1.5: re-runs download only new and changed files -----------------
@@ -291,18 +321,15 @@ ONE_SECTION = [{"id": 1, "section": 0, "name": "General", "modules": [
 COURSE_DIR_NAME = "Mikroökonomik_ WiSe 26_27"
 
 
-def run_course(mock_get, sections, tmp_path, assignments=None):
+def run_course(mock_get, sections, tmp_path, assignments=None, save_html=True):
     """Run download_course with mocked Moodle API calls (none of them reach the network)."""
     assign_mock = (
         patch("downloader.get_assignments", side_effect=assignments)
         if isinstance(assignments, Exception)
         else patch("downloader.get_assignments", return_value=assignments or [])
     )
-    with patch("downloader.get_site_info", return_value={"userid": 42}), \
-         patch("downloader.get_courses", return_value=FAKE_COURSES), \
-         patch("downloader.get_course_contents", return_value=sections), \
-         assign_mock:
-        return download_course(FAKE_TOKEN, 99, tmp_path)
+    with patch("downloader.get_course_contents", return_value=sections), assign_mock:
+        return download_course(FAKE_TOKEN, FAKE_COURSE, tmp_path, save_html)
 
 
 @patch("downloader.requests.get")
@@ -454,6 +481,26 @@ def test_page_and_assignment_download_and_second_run_skips(mock_get, tmp_path, c
     second = run_course(mock_get, COURSE_WITH_PAGE_AND_ASSIGN, tmp_path, ASSIGNMENTS)
     assert (second.new, second.updated, second.skipped, second.errors) == (0, 0, 3, 0)
     mock_get.assert_not_called()
+
+
+@patch("downloader.requests.get")
+def test_without_html_pages_and_descriptions_are_skipped_but_attachments_kept(mock_get, tmp_path):
+    mock_get.return_value = fake_get_response()
+    result = run_course(mock_get, COURSE_WITH_PAGE_AND_ASSIGN, tmp_path, ASSIGNMENTS, save_html=False)
+    assert (result.new, result.updated, result.skipped, result.errors) == (1, 0, 0, 0)
+    course_dir = tmp_path / COURSE_DIR_NAME
+    assert (course_dir / "03 Woche 3" / "Blatt" / "aufgabe.pdf").exists()
+    assert not (course_dir / "00 General" / "Skript.html").exists()
+    assert not (course_dir / "03 Woche 3" / "Blatt" / "description.html").exists()
+
+
+def test_plan_downloads_without_html_skips_pages():
+    sections = [{"section": 0, "name": "General", "modules": [
+        page("Skript", fake_file("index.html"), fake_file("img.png")),
+        {"modname": "resource", "name": "Slides", "contents": [fake_file("folie1.pdf")]},
+    ]}]
+    paths = [path.as_posix() for _, path in plan_downloads(sections, save_html=False)]
+    assert paths == ["00 General/folie1.pdf"]
 
 
 @patch("downloader.requests.get")

@@ -3,14 +3,15 @@
 Usage (in a terminal opened in this folder):
     py show_course.py <course_id>
 
-The course id comes from `py list_courses.py`. Read-only: nothing is downloaded.
+The course id is shown by `py main.py --choose`. A debugging tool: read-only,
+nothing is downloaded.
 """
 import sys
 
 from auth import get_token
 from moodle_api import MoodleError, get_course_contents
 
-USAGE = "Usage: py show_course.py <course_id>   (find the id with: py list_courses.py)"
+USAGE = "Usage: py show_course.py <course_id>   (find the id with: py main.py --choose)"
 
 
 def parse_course_id(argv: list[str]) -> int:
@@ -75,7 +76,7 @@ def print_summary(summary: dict[str, tuple[int, int]]) -> None:
 
 def main() -> None:
     course_id = parse_course_id(sys.argv[1:])
-    token = get_token()
+    token, _info = get_token()
     sections = get_course_contents(token, course_id)
     print_tree(sections)
     print_summary(summarize_modules(sections))

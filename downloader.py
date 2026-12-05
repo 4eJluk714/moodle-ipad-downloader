@@ -13,30 +13,36 @@ Re-runs only download new and changed files: a file is skipped when the local co
 has the same size as Moodle's 'filesize' and its mtime equals Moodle's 'timemodified'
 (set with os.utime after each download). No database or manifest needed.
 
+A timeout or dropped connection is retried once after a short pause; if it fails
+again the file counts as an error and is simply downloaded on the next run.
+
 Security: file downloads (webservice/pluginfile.php) need the token as a URL
-parameter, so any error text from requests is masked before it is shown.
+parameter, so the raw error text from requests (which contains that URL) is never
+shown; errors are reported as a short reason instead.
 """
 import os
 import re
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
 import requests
 
 from moodle_api import (
+    RETRY_DELAY_SECONDS,
     TIMEOUT_SECONDS,
     MoodleError,
     TokenExpiredError,
     get_assignments,
     get_course_contents,
-    get_courses,
-    get_site_info,
 )
 
 MODULES_WITH_FILES = {"resource", "folder", "page"}
 DESCRIPTION_FILE = "description.html"
 MAX_NAME_LENGTH = 80  # per name; keeps the whole path well under Windows' 260 limit
 CHUNK_SIZE = 64 * 1024
+# ChunkedEncodingError: the connection broke in the middle of the file
+CONNECTION_LOST = (requests.ConnectionError, requests.exceptions.ChunkedEncodingError)
 # Forbidden on Windows/iPad, plus control characters (0-31)
 INVALID_CHARS = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
 
@@ -126,12 +132,15 @@ def plan_page(module: dict, section_dir: Path, used: set[str]) -> list[tuple[dic
     return planned
 
 
-def plan_downloads(sections: list[dict], used: set[str] | None = None) -> list[tuple[dict, Path]]:
+def plan_downloads(
+    sections: list[dict], used: set[str] | None = None, save_html: bool = True
+) -> list[tuple[dict, Path]]:
     """Return (file item, path relative to the course folder) for every file to download.
 
     Pure function: no network, no disk. Modules without contents (not published yet)
     are skipped silently. Pass the same `used` set to plan_assignments so that
     assignments and section files never get the same path.
+    save_html=False skips 'page' modules (their .html and _files folder).
     """
     planned: list[tuple[dict, Path]] = []
     used = set() if used is None else used
@@ -140,6 +149,8 @@ def plan_downloads(sections: list[dict], used: set[str] | None = None) -> list[t
         for module in section.get("modules", []):
             modname = module.get("modname")
             if modname not in MODULES_WITH_FILES:
+                continue
+            if modname == "page" and not save_html:
                 continue
             if modname == "page":
                 planned.extend(plan_page(module, section_dir, used))
@@ -244,8 +255,48 @@ def remove_leftover_parts(course_dir: Path, planned_paths: set[Path]) -> int:
     return removed
 
 
+def is_temporary(error: Exception) -> bool:
+    """True for problems that may be gone a few seconds later (worth one retry)."""
+    return isinstance(error, (requests.Timeout, *CONNECTION_LOST))
+
+
+def short_reason(error: Exception, token: str) -> str:
+    """A short, token-free reason for the 'Failed (...)' line.
+
+    Never the raw requests text: it contains the full URL with the token.
+    Timeout is checked first because ConnectTimeout is also a ConnectionError.
+    """
+    if isinstance(error, requests.Timeout):
+        return "timeout, will retry next run"
+    if isinstance(error, CONNECTION_LOST):
+        return "connection lost, will retry next run"
+    if isinstance(error, requests.HTTPError) and error.response is not None:
+        return f"HTTP {error.response.status_code}"
+    if isinstance(error, requests.RequestException):
+        return "network error"
+    return mask_token(str(error), token)  # OSError: disk problem, text has no URL
+
+
 def download_file(url: str, token: str, dest: Path, mtime: int | None = None) -> int:
     """Download url to dest and return the number of bytes written.
+
+    A timeout or dropped connection is retried once after RETRY_DELAY_SECONDS;
+    other errors (HTTP 404, disk full, Moodle error) are not, a retry would not help.
+    """
+    try:
+        try:
+            return download_once(url, token, dest, mtime)
+        except (requests.RequestException, OSError) as error:
+            if not is_temporary(error):
+                raise
+        time.sleep(RETRY_DELAY_SECONDS)
+        return download_once(url, token, dest, mtime)
+    except (requests.RequestException, OSError) as error:
+        raise DownloadError(short_reason(error, token)) from None
+
+
+def download_once(url: str, token: str, dest: Path, mtime: int | None = None) -> int:
+    """One download attempt; requests/OS errors go to the caller unchanged.
 
     Writes to 'dest.part' first and renames at the end, so a broken download never
     looks like a complete file. If mtime is given (Moodle's timemodified), it is set
@@ -266,9 +317,9 @@ def download_file(url: str, token: str, dest: Path, mtime: int | None = None) ->
             os.utime(part, (mtime, mtime))  # (access time, modification time)
         part.replace(dest)  # replace, not rename: rename fails on Windows if dest exists
         return written
-    except (requests.RequestException, OSError) as error:
-        part.unlink(missing_ok=True)
-        raise DownloadError(mask_token(str(error), token)) from None
+    except (requests.RequestException, OSError):
+        part.unlink(missing_ok=True)  # never leave a half-written .part behind
+        raise
     finally:
         if response is not None:
             response.close()
@@ -315,32 +366,30 @@ def load_assignments(token: str, course_id: int) -> list[dict]:
         return []
 
 
-def find_course_name(token: str, course_id: int) -> str:
-    """Return the course fullname (core_course_get_contents does not include it)."""
-    info = get_site_info(token)
-    for course in get_courses(token, info["userid"]):
-        if course["id"] == course_id:
-            return course["fullname"]
-    raise MoodleError(
-        f"Course {course_id} is not in your course list. Check the id with: py list_courses.py"
-    )
-
-
 def format_mb(num_bytes: int) -> str:
     return f"{num_bytes / (1024 * 1024):.1f} MB"
 
 
-def download_course(token: str, course_id: int, target_dir: Path) -> DownloadResult:
+def download_course(
+    token: str, course: dict, target_dir: Path, save_html: bool = True
+) -> DownloadResult:
     """Download new and changed files of one course into target_dir/<course name>/...
 
+    course is an entry from get_enrolled_courses ('id' and 'fullname'); the caller
+    already has the course list, so no extra API call is needed for the name.
     Files that are already up to date (see is_up_to_date) are skipped.
+    save_html=False skips pages and assignment descriptions; assignment attachments
+    are downloaded anyway. HTML files from earlier runs stay on disk.
     """
-    course_dir = target_dir / sanitize_name(find_course_name(token, course_id))
+    course_id = course["id"]
+    course_dir = target_dir / sanitize_name(course["fullname"])
     sections = get_course_contents(token, course_id)
     used: set[str] = set()
-    planned = plan_downloads(sections, used)
+    planned = plan_downloads(sections, used, save_html)
     assign_files, descriptions = plan_assignments(load_assignments(token, course_id), sections, used)
     planned += assign_files
+    if not save_html:
+        descriptions = []
     result = DownloadResult()
     total = len(planned) + len(descriptions)
 
@@ -363,10 +412,10 @@ def download_course(token: str, course_id: int, target_dir: Path) -> DownloadRes
             size = download_file(item["fileurl"], token, dest, item.get("timemodified"))
         except DownloadError as error:
             result.errors += 1
-            print(f"{prefix} Failed: {label}: {error}")
+            print(f"{prefix} Failed ({error}): {label}")
         except OSError as error:  # e.g. folder cannot be created
             result.errors += 1
-            print(f"{prefix} Failed: {label}: {mask_token(str(error), token)}")
+            print(f"{prefix} Failed ({mask_token(str(error), token)}): {label}")
         else:
             result.bytes += size
             if existed:
@@ -383,7 +432,7 @@ def download_course(token: str, course_id: int, target_dir: Path) -> DownloadRes
             status = write_description(course_dir / relative_path, text)
         except OSError as error:
             result.errors += 1
-            print(f"{prefix} Failed: {label}: {mask_token(str(error), token)}")
+            print(f"{prefix} Failed ({mask_token(str(error), token)}): {label}")
             continue
         if status == "skipped":
             result.skipped += 1

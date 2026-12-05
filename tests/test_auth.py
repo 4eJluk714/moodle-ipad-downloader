@@ -35,7 +35,7 @@ def test_saved_valid_token_is_reused(mock_info, mock_getpass, fake_keyring, caps
     get, set_, delete = fake_keyring
     get.return_value = FAKE_TOKEN
 
-    assert auth.get_token() == FAKE_TOKEN
+    assert auth.get_token() == (FAKE_TOKEN, mock_info.return_value)
 
     get.assert_called_once_with(auth.SERVICE_NAME, auth.USERNAME)
     mock_info.assert_called_once_with(FAKE_TOKEN)
@@ -52,7 +52,7 @@ def test_no_saved_token_asks_checks_and_saves(mock_info, mock_getpass, fake_keyr
     get.return_value = None
     mock_getpass.return_value = pasted_line(FAKE_TOKEN)
 
-    assert auth.get_token() == FAKE_TOKEN
+    assert auth.get_token() == (FAKE_TOKEN, mock_info.return_value)
 
     mock_info.assert_called_once_with(FAKE_TOKEN)
     set_.assert_called_once_with("moodle-ipad-downloader", "https://moodle.hu-berlin.de", FAKE_TOKEN)
@@ -68,7 +68,7 @@ def test_expired_saved_token_is_deleted_and_replaced(mock_info, mock_getpass, fa
     mock_info.side_effect = [TokenExpiredError("expired"), {"userid": 42}]
     mock_getpass.return_value = pasted_line(NEW_FAKE_TOKEN)
 
-    assert auth.get_token() == NEW_FAKE_TOKEN
+    assert auth.get_token() == (NEW_FAKE_TOKEN, {"userid": 42})
 
     delete.assert_called_once_with(auth.SERVICE_NAME, auth.USERNAME)
     set_.assert_called_once_with(auth.SERVICE_NAME, auth.USERNAME, NEW_FAKE_TOKEN)
@@ -98,7 +98,7 @@ def test_bad_input_then_good_input_asks_again(mock_info, mock_getpass, fake_keyr
     get.return_value = None
     mock_getpass.side_effect = ["hello world", pasted_line(FAKE_TOKEN)]
 
-    assert auth.get_token() == FAKE_TOKEN
+    assert auth.get_token() == (FAKE_TOKEN, mock_info.return_value)
 
     assert mock_getpass.call_count == 2
     set_.assert_called_once_with(auth.SERVICE_NAME, auth.USERNAME, FAKE_TOKEN)
@@ -113,7 +113,7 @@ def test_rejected_new_token_asks_again(mock_info, mock_getpass, fake_keyring):
     mock_info.side_effect = [TokenExpiredError("expired"), {"userid": 42}]
     mock_getpass.side_effect = [pasted_line(FAKE_TOKEN), pasted_line(NEW_FAKE_TOKEN)]
 
-    assert auth.get_token() == NEW_FAKE_TOKEN
+    assert auth.get_token() == (NEW_FAKE_TOKEN, {"userid": 42})
     set_.assert_called_once_with(auth.SERVICE_NAME, auth.USERNAME, NEW_FAKE_TOKEN)
 
 
