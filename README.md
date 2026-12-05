@@ -1,0 +1,132 @@
+# Moodle → iPad Downloader
+
+Download all materials of your Moodle courses into one folder, organised as
+**Course → Section → Folder → file** — ready to copy into the iPad Files app.
+
+## Why
+
+- There is no tool that brings a whole Moodle course to an iPad. Existing Moodle
+  downloaders are desktop-only, and the Moodle app keeps files inside the app.
+- HU Berlin's Moodle has the "download whole course" feature disabled, so the only
+  alternative is clicking every file by hand.
+
+This tool uses only the official **Moodle Web Services REST API** (the same one the
+Moodle mobile app uses). No HTML scraping, no browser automation.
+
+Current stage: a desktop Python script (stage 1). Tested with Moodle 4.5 at HU Berlin.
+
+## Get a token
+
+The script needs a Moodle web service token. HU Berlin logs in via SSO, so the token
+is taken from the mobile-app login flow:
+
+1. Log in to <https://moodle.hu-berlin.de> in **Chrome**.
+2. Open DevTools (`F12`) → **Console** tab.
+3. Paste this line and press Enter:
+
+   ```js
+   location.href = "https://moodle.hu-berlin.de/admin/tool/mobile/launch.php?service=moodle_mobile_app&passport=12345&urlscheme=moodledl"
+   ```
+
+4. Chrome cannot open the `moodledl://` link and prints a red error:
+   `Failed to launch 'moodledl://token=...'`. Copy that whole line.
+5. On the first run the script asks for it (input is hidden). Pasting the whole
+   console line is fine — the script finds the `token=` part itself.
+
+> **The token gives full access to your university account.** Never share it, never
+> paste it into chats or issues. It expires after about 7 weeks; the script then asks
+> for a new one.
+
+## Install
+
+Requires Python 3.10+ (Windows: `py` launcher).
+
+```
+py -m pip install -r requirements.txt
+```
+
+Dependencies: `requests` (HTTP) and `keyring` (stores the token in the Windows
+Credential Manager).
+
+## Usage
+
+Open a terminal in this folder:
+
+```
+py main.py
+```
+
+On the first run you choose your courses by number (or `all`) and whether to save
+Moodle HTML pages. The choice is saved in `config.json`; next time `py main.py` just
+syncs.
+
+| Command | What it does |
+|---|---|
+| `py main.py` | Sync the chosen courses (first run: choose them) |
+| `py main.py --choose` | Choose courses and settings again |
+| `py main.py --all` | Like `--choose`, but also list courses hidden on the Dashboard |
+| `py main.py --html` | This run only: also save Moodle pages and assignment descriptions |
+| `py main.py --no-html` | This run only: do not save them |
+| `py main.py --out PATH` | Save into `PATH` instead of `downloads/` |
+| `py auth.py --forget` | Delete the saved token |
+| `py show_course.py <id>` | Debug: show one course's structure, download nothing |
+
+`config.json` looks like [`config.example.json`](config.example.json): a list of course
+ids (names are only for readability) and `save_html`.
+
+At the end a table shows per course how many files were new, updated, skipped and
+failed.
+
+**To the iPad:** put the output folder into iCloud Drive (or use `--out` with an iCloud
+Drive path), or copy it via Finder / iTunes file sharing.
+
+## How sync works
+
+- Saved per course: `Course/NN Section/Folder/file`. Files and folders come from
+  `resource` and `folder` modules, Moodle pages as `<page>.html`, assignments with
+  attachments as `<assignment>/description.html` plus the attachments.
+  Names are sanitised (no `\ / : * ? " < > |`).
+- **Incremental:** a file is skipped when the local copy has the same size as Moodle's
+  `filesize` and its modification time equals Moodle's `timemodified` (the script sets
+  the mtime after each download). No database or manifest file is needed.
+- Downloads are written to `file.part` and renamed when complete, so an interrupted run
+  never leaves a broken file that looks finished. Leftover `.part` files are removed on
+  the next run.
+- On a timeout or lost connection the request is **retried once** after 2.5 seconds. If
+  it fails again, the file counts as an error and is downloaded on the next run.
+- A problem with one course does not stop the others. An expired token stops the run
+  with a clear message.
+
+## Security & privacy
+
+- The token is stored in the OS keyring (Windows Credential Manager), never in a file,
+  and is never printed or logged.
+- API calls send the token in the **POST body**, not in the URL. File downloads
+  (`webservice/pluginfile.php`) require it as a URL parameter; error messages from those
+  downloads are masked (`token=***`).
+- Course materials **never leave your computer**: no server, no upload, no analytics.
+  `downloads/`, `config.json` and `.env` files are in `.gitignore`.
+
+## Limitations
+
+- Deletions and renames on Moodle are not synced: old files stay in the local folder.
+- Links and images inside saved HTML pages point to Moodle (they need a login).
+- If you edit a downloaded file locally and the file changes on Moodle, your local copy
+  is overwritten on the next sync.
+- No filter by file type yet.
+- Only files, folders, pages and assignment attachments are downloaded; URLs, forums,
+  quizzes etc. are skipped.
+- Tested only on Windows and Moodle 4.5 at HU Berlin.
+
+## Development
+
+```
+py -m pip install -r requirements-dev.txt
+py -m pytest
+```
+
+Tests use fake data and mocks only; they never contact a real Moodle.
+
+## License
+
+[MIT](LICENSE)
