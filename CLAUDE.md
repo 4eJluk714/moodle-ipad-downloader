@@ -15,9 +15,14 @@ in job interviews.
   and one alternative you rejected. Keep it interview-ready, not a lecture.
 
 ## Current stage
-Stage 1 — Python core (desktop script). The full plan lives in a separate Claude project;
-the user tells you which step we are on. Do only that step. If a request jumps ahead,
-say so and ask before doing it.
+Stage 2 — iPad MVP via the iOS Shortcuts app (work on the `stage-2` branch).
+Stage 1 (Python core, desktop) is done and is the reference implementation: the
+shortcut repeats its logic step by step. Shortcuts can't be generated as files, so
+they are built by hand on the iPad from instructions in `shortcut/BUILD.md`; the user
+tests them and reports back. Stage-2 changes to the Python core: download manifest,
+file-type filter ("documents only" by default on iPad), Links.html for url modules.
+The full plan lives in a separate Claude project; the user tells you which step we are
+on. Do only that step. If a request jumps ahead, say so and ask before doing it.
 
 ## Principles
 - Small steps: one task = one working result the user can run and check.
@@ -42,7 +47,8 @@ The Moodle token gives full access to the user's university account.
    purpose is to show the stored token.
 3. **Never commit secrets.** Before any commit, run `git status` and `git diff --cached`
    and check that no token, `.env`, config with secrets, or downloaded course files are
-   staged. Ask the user before every commit.
+   staged. Commit only on a feature branch (e.g. `stage-2`); commits there need no
+   separate approval. Ask the user before merging into `main` and before any push.
 4. **Keep the token out of URLs where possible**: call the REST API with POST and the
    token in the request body (`data=`), not in `params=`. File downloads
    (`webservice/pluginfile.php`) need `token` as a URL parameter — there, catch
