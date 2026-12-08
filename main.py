@@ -8,6 +8,7 @@ Usage (in a terminal opened in this folder):
     py main.py --no-html     this run: do not save them
     py main.py --docs-only   this run: only documents (PDF, slides, Word, Excel...)
     py main.py --all-files   this run: every file type (Stata/R data, archives...)
+    py main.py --redownload  this run: also bring back files you deleted after downloading
     py main.py --out PATH    save into PATH instead of downloads/
 
 The choice is saved in config.json (git-ignored). The token is kept in the Windows
@@ -47,6 +48,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                       help="this run: download only documents (PDF, slides, Word, Excel...)")
     docs.add_argument("--all-files", dest="docs_only", action="store_const", const=False,
                       help="this run: download every file type")
+    parser.add_argument("--redownload", action="store_true",
+                        help="this run: ignore the list of downloaded files, bring back deleted ones")
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT, help="target folder")
     return parser.parse_args(argv)
 
@@ -131,7 +134,7 @@ def resolve_docs_only(docs_flag: bool | None, config: dict) -> bool:
 
 
 def sync(token: str, config: dict, out_dir: Path, save_html: bool,
-         docs_only: bool = False) -> list[tuple[str, DownloadResult]]:
+         docs_only: bool = False, redownload: bool = False) -> list[tuple[str, DownloadResult]]:
     """Download every chosen course; return (course name, result) per course.
 
     Courses are looked up by id among ALL courses, hidden ones included: a course
@@ -151,7 +154,7 @@ def sync(token: str, config: dict, out_dir: Path, save_html: bool,
         name = course["fullname"]
         print(f"\n=== {name} ===")
         try:
-            result = download_course(token, course, out_dir, save_html, docs_only)
+            result = download_course(token, course, out_dir, save_html, docs_only, redownload)
         except TokenExpiredError:
             raise
         except MoodleError as error:
@@ -208,7 +211,7 @@ def main(argv: list[str] | None = None, config_path: Path = CONFIG_PATH,
 
     save_html = resolve_save_html(args.html, config)
     docs_only = resolve_docs_only(args.docs_only, config)
-    results = sync(token, config, args.out, save_html, docs_only)
+    results = sync(token, config, args.out, save_html, docs_only, args.redownload)
     print_summary(results)
     print(f"Saved in: {args.out.resolve()}")
 

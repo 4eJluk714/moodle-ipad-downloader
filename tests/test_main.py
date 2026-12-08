@@ -290,3 +290,15 @@ def test_print_summary_lists_skipped_file_types(capsys):
 def test_print_summary_without_filtered_files_says_nothing_about_it(capsys):
     main.print_summary([("Statistik", DownloadResult(new=1))])
     assert "not a document" not in capsys.readouterr().out
+
+
+
+# --- step 2.2b: --redownload ---------------------------------------------
+
+def test_redownload_flag_is_passed_for_one_run(mocked):
+    download, config_path, out = mocked
+    save_config({"courses": [{"id": 33, "name": "Mikro"}], "save_html": False}, config_path)
+    run(["--out", str(out)], config_path)
+    assert download.call_args.args[5] is False
+    run(["--redownload", "--out", str(out)], config_path)
+    assert download.call_args.args[5] is True

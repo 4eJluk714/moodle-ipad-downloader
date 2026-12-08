@@ -13,9 +13,16 @@ With docs_only=True (the iPad default) only documents are downloaded (see
 DOCUMENT_EXTENSIONS); Stata/R data, archives, videos... are skipped and counted, so the
 summary says what was left out. Pages are not filtered: save_html decides about them.
 
-Re-runs only download new and changed files: a file is skipped when the local copy
-has the same size as Moodle's 'filesize' and its mtime equals Moodle's 'timemodified'
-(set with os.utime after each download). No database or manifest needed.
+Re-runs only download new and changed files. A file is skipped when
+- the manifest (<output>/_settings/manifest.txt) lists it with the same 'timemodified':
+  it was downloaded before, even if it was deleted or moved since (e.g. after importing
+  it into GoodNotes); redownload=True ignores the manifest for one run;
+- or the local copy has the same size as Moodle's 'filesize' and its mtime equals
+  Moodle's 'timemodified' (set with os.utime after each download); such a file is
+  added to the manifest, so folders from before stage 2 are adopted without a download.
+The manifest is a plain text file with one 'timemodified fileurl' line per file,
+because the iPad shortcut uses the same format: 'does the text contain this line?' is
+one action there, while dictionary keys with dots (URLs) do not work in Shortcuts.
 
 A timeout or dropped connection is retried once after a short pause; if it fails
 again the file counts as an error and is simply downloaded on the next run.
@@ -27,6 +34,7 @@ shown; errors are reported as a short reason instead.
 import os
 import re
 import time
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -50,6 +58,10 @@ CHUNK_SIZE = 64 * 1024
 CONNECTION_LOST = (requests.ConnectionError, requests.exceptions.ChunkedEncodingError)
 # Forbidden on Windows/iPad, plus control characters (0-31)
 INVALID_CHARS = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
+# Relative to the output folder; '_settings' is where the iPad shortcut keeps its files too
+MANIFEST_PATH = Path("_settings") / "manifest.txt"
+MANIFEST_HEADER = "# moodle-ipad-downloader: files downloaded before, one 'timemodified fileurl' per line\n"
+SECRET_PARAMS = {"token", "wstoken"}
 # "Documents only": what is useful on an iPad or in GoodNotes. A list of allowed types
 # (not of forbidden ones), so the download size stays predictable; the rest is counted.
 DOCUMENT_EXTENSIONS = frozenset({
@@ -284,6 +296,42 @@ def is_up_to_date(dest: Path, item: dict) -> bool:
     return dest.is_file() and size_matches and int(stat.st_mtime) == modified
 
 
+def manifest_line(item: dict) -> str | None:
+    """Return '1760000000 https://.../folie.pdf' for the manifest, or None.
+
+    None if Moodle sent no timemodified or fileurl: then only the disk check decides.
+    A token in the URL is removed first (defensive: Moodle's fileurl has none), so the
+    manifest can never contain a secret.
+    """
+    modified = item.get("timemodified")
+    url = item.get("fileurl")
+    if not modified or not url:
+        return None
+    parts = urlsplit(url)
+    query = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k not in SECRET_PARAMS]
+    url = urlunsplit(parts._replace(query=urlencode(query)))
+    return f"{modified} {url}"
+
+
+def load_manifest(path: Path) -> set[str]:
+    """Return the manifest lines (without comments); empty if there is no file yet."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return set()
+    return {line for line in text.splitlines() if line and not line.startswith("#")}
+
+
+def add_to_manifest(path: Path, line: str) -> None:
+    """Append one line right after a download, so even an interrupted run keeps it."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    new_file = not path.exists()
+    with path.open("a", encoding="utf-8", newline="\n") as file:
+        if new_file:
+            file.write(MANIFEST_HEADER)
+        file.write(line + "\n")
+
+
 def remove_leftover_parts(course_dir: Path, planned_paths: set[Path]) -> int:
     """Delete '*.part' files left by interrupted runs; return how many were removed.
 
@@ -415,13 +463,15 @@ def format_mb(num_bytes: int) -> str:
 
 
 def download_course(
-    token: str, course: dict, target_dir: Path, save_html: bool = True, docs_only: bool = False
+    token: str, course: dict, target_dir: Path, save_html: bool = True,
+    docs_only: bool = False, redownload: bool = False,
 ) -> DownloadResult:
     """Download new and changed files of one course into target_dir/<course name>/...
 
     course is an entry from get_enrolled_courses ('id' and 'fullname'); the caller
     already has the course list, so no extra API call is needed for the name.
-    Files that are already up to date (see is_up_to_date) are skipped.
+    Files listed in the manifest or already up to date on disk are skipped (see the
+    module docstring); redownload=True ignores the manifest, to bring deleted files back.
     save_html=False skips pages and assignment descriptions; assignment attachments
     are downloaded anyway. HTML files from earlier runs stay on disk.
     docs_only=True downloads only documents; the others are counted in result.filtered.
@@ -447,13 +497,27 @@ def download_course(
     if removed:
         print(f"Removed {removed} unfinished .part file(s) from an earlier run.")
 
+    manifest_path = target_dir / MANIFEST_PATH
+    known = load_manifest(manifest_path)
+
+    def remember(line: str | None) -> None:
+        if line and line not in known:
+            add_to_manifest(manifest_path, line)
+            known.add(line)
+
     for number, (item, relative_path) in enumerate(planned, start=1):
         dest = course_dir / relative_path
         prefix = f"[{number}/{total}]"
         label = relative_path.as_posix()
+        line = manifest_line(item)
+        if line in known and not redownload:
+            result.skipped += 1
+            print(f"{prefix} Skipped (downloaded before): {label}")
+            continue
         if is_up_to_date(dest, item):
             result.skipped += 1
             print(f"{prefix} Skipped (up to date): {label}")
+            remember(line)
             continue
         existed = dest.exists()
         try:
@@ -467,6 +531,7 @@ def download_course(
             print(f"{prefix} Failed ({mask_token(str(error), token)}): {label}")
         else:
             result.bytes += size
+            remember(line)
             if existed:
                 result.updated += 1
                 print(f"{prefix} Updated: {label} ({format_mb(size)})")

@@ -15,6 +15,8 @@ from downloader import (
     download_file,
     is_document,
     is_up_to_date,
+    load_manifest,
+    manifest_line,
     mask_token,
     plan_assignments,
     plan_downloads,
@@ -325,7 +327,7 @@ ONE_SECTION = [{"id": 1, "section": 0, "name": "General", "modules": [
 COURSE_DIR_NAME = "Mikroökonomik_ WiSe 26_27"
 
 
-def run_course(mock_get, sections, tmp_path, assignments=None, save_html=True):
+def run_course(mock_get, sections, tmp_path, assignments=None, save_html=True, redownload=False):
     """Run download_course with mocked Moodle API calls (none of them reach the network)."""
     assign_mock = (
         patch("downloader.get_assignments", side_effect=assignments)
@@ -333,7 +335,7 @@ def run_course(mock_get, sections, tmp_path, assignments=None, save_html=True):
         else patch("downloader.get_assignments", return_value=assignments or [])
     )
     with patch("downloader.get_course_contents", return_value=sections), assign_mock:
-        return download_course(FAKE_TOKEN, FAKE_COURSE, tmp_path, save_html)
+        return download_course(FAKE_TOKEN, FAKE_COURSE, tmp_path, save_html, redownload=redownload)
 
 
 @patch("downloader.requests.get")
@@ -347,7 +349,7 @@ def test_second_run_skips_everything(mock_get, tmp_path, capsys):
     assert (second.new, second.updated, second.skipped, second.errors) == (0, 0, 2, 0)
     assert second.bytes == 0
     mock_get.assert_not_called()
-    assert "Skipped (up to date): 00 General/folie1.pdf" in capsys.readouterr().out
+    assert "Skipped (downloaded before): 00 General/folie1.pdf" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("changed", [
@@ -620,3 +622,108 @@ def test_download_course_docs_only_reports_what_was_left_out(mock_get, tmp_path,
     assert result.filtered == Counter({"dta": 2, "zip": 1})
     assert "Not downloaded (not a document): 3 (dta 2, zip 1)" in capsys.readouterr().out
     assert not (tmp_path / COURSE_DIR_NAME / "00 General" / "daten.dta").exists()
+
+
+
+# --- step 2.2b: manifest of downloaded files ---------------------------------
+
+MANIFEST = Path("_settings") / "manifest.txt"
+
+
+def test_manifest_line_format_and_missing_metadata():
+    assert manifest_line(fake_file("a.pdf")) == f"{FAKE_MTIME} {URL}a.pdf"
+    item = fake_file("a.pdf")
+    del item["timemodified"]
+    assert manifest_line(item) is None
+
+
+def test_manifest_line_never_contains_a_token():
+    item = fake_file("a.pdf")
+    item["fileurl"] += f"?forcedownload=1&token={FAKE_TOKEN}"
+    line = manifest_line(item)
+    assert FAKE_TOKEN not in line and line.endswith("a.pdf?forcedownload=1")
+
+
+def test_load_manifest_missing_file_and_comments(tmp_path):
+    assert load_manifest(tmp_path / "missing.txt") == set()
+    path = tmp_path / "m.txt"
+    path.write_text("# header\n1 https://x/a.pdf\n\n", encoding="utf-8")
+    assert load_manifest(path) == {"1 https://x/a.pdf"}
+
+
+@patch("downloader.requests.get")
+def test_first_run_writes_manifest_without_token(mock_get, tmp_path):
+    mock_get.return_value = fake_get_response()
+    run_course(mock_get, ONE_SECTION, tmp_path)
+    text = (tmp_path / MANIFEST).read_text(encoding="utf-8")
+    assert text.startswith("# ")
+    assert f"{FAKE_MTIME} {URL}folie1.pdf" in text.splitlines()
+    assert FAKE_TOKEN not in text
+
+
+@patch("downloader.requests.get")
+def test_deleted_file_is_not_downloaded_again(mock_get, tmp_path, capsys):
+    """The GoodNotes case: imported, then deleted from the downloads folder."""
+    mock_get.return_value = fake_get_response()
+    run_course(mock_get, ONE_SECTION, tmp_path)
+    (tmp_path / COURSE_DIR_NAME / "00 General" / "folie1.pdf").unlink()
+
+    mock_get.reset_mock()
+    result = run_course(mock_get, ONE_SECTION, tmp_path)
+
+    assert (result.new, result.skipped) == (0, 2)
+    mock_get.assert_not_called()
+    assert not (tmp_path / COURSE_DIR_NAME / "00 General" / "folie1.pdf").exists()
+
+
+@patch("downloader.requests.get")
+def test_redownload_brings_deleted_file_back_and_skips_the_rest(mock_get, tmp_path, capsys):
+    mock_get.return_value = fake_get_response()
+    run_course(mock_get, ONE_SECTION, tmp_path)
+    (tmp_path / COURSE_DIR_NAME / "00 General" / "folie1.pdf").unlink()
+    lines_before = (tmp_path / MANIFEST).read_text(encoding="utf-8").splitlines()
+
+    mock_get.reset_mock()
+    result = run_course(mock_get, ONE_SECTION, tmp_path, redownload=True)
+
+    assert (result.new, result.skipped) == (1, 1)  # folie2 is still up to date on disk
+    assert mock_get.call_count == 1
+    assert (tmp_path / MANIFEST).read_text(encoding="utf-8").splitlines() == lines_before  # no duplicates
+
+
+@patch("downloader.requests.get")
+def test_file_changed_on_moodle_is_downloaded_although_in_manifest(mock_get, tmp_path):
+    mock_get.return_value = fake_get_response()
+    run_course(mock_get, ONE_SECTION, tmp_path)
+    changed = [{"id": 1, "section": 0, "name": "General", "modules": [
+        {"modname": "resource", "name": "Slides", "contents": [
+            fake_file("folie1.pdf", timemodified=FAKE_MTIME + 3600), fake_file("folie2.pdf"),
+        ]},
+    ]}]
+    mock_get.reset_mock()
+    result = run_course(mock_get, changed, tmp_path)
+    assert (result.updated, result.skipped) == (1, 1)
+    assert f"{FAKE_MTIME + 3600} {URL}folie1.pdf" in load_manifest(tmp_path / MANIFEST)
+
+
+@patch("downloader.requests.get")
+def test_old_downloads_without_manifest_are_adopted_without_downloading(mock_get, tmp_path, capsys):
+    """Folders synced before stage 2 have no manifest: up-to-date files are just recorded."""
+    course_dir = tmp_path / COURSE_DIR_NAME / "00 General"
+    write_local(course_dir / "folie1.pdf")
+    write_local(course_dir / "folie2.pdf")
+
+    result = run_course(mock_get, ONE_SECTION, tmp_path)
+
+    assert (result.new, result.skipped) == (0, 2)
+    mock_get.assert_not_called()
+    assert len(load_manifest(tmp_path / MANIFEST)) == 2
+    assert "Skipped (up to date): 00 General/folie1.pdf" in capsys.readouterr().out
+
+
+@patch("downloader.requests.get")
+def test_failed_download_is_not_added_to_manifest(mock_get, tmp_path):
+    mock_get.side_effect = requests.HTTPError(response=MagicMock(status_code=404))
+    result = run_course(mock_get, ONE_SECTION, tmp_path)
+    assert result.errors == 2
+    assert load_manifest(tmp_path / MANIFEST) == set()

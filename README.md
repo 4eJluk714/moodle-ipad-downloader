@@ -69,6 +69,7 @@ syncs.
 | `py main.py --no-html` | This run only: do not save them |
 | `py main.py --docs-only` | This run only: only documents (PDF, slides, Word, Excel...) |
 | `py main.py --all-files` | This run only: every file type |
+| `py main.py --redownload` | This run only: also bring back files you deleted after downloading |
 | `py main.py --out PATH` | Save into `PATH` instead of `downloads/` |
 | `py auth.py --forget` | Delete the saved token |
 | `py show_course.py <id>` | Debug: show one course's structure, download nothing |
@@ -93,9 +94,16 @@ Drive path), or copy it via Finder / iTunes file sharing.
   files (Stata/R data, archives, videos...) are skipped and listed in the summary,
   e.g. `Not downloaded (not a document): 12 (dta 8, csv 3, zip 1)`. Pages are not
   filtered; `save_html` decides about them.
-- **Incremental:** a file is skipped when the local copy has the same size as Moodle's
-  `filesize` and its modification time equals Moodle's `timemodified` (the script sets
-  the mtime after each download). No database or manifest file is needed.
+- **Incremental:** every downloaded file is recorded in `<output>/_settings/manifest.txt`
+  (one `timemodified fileurl` line per file, no token). A file listed there with the same
+  `timemodified` is not downloaded again, **even if you deleted or moved it** (e.g. after
+  importing it into GoodNotes); `--redownload` brings deleted files back. A file changed
+  on Moodle gets a new `timemodified` and is downloaded again.
+- Files that are already on disk with Moodle's size and modification time (the script
+  sets the mtime after each download) are skipped too and added to the manifest, so
+  folders from older versions are adopted without downloading anything.
+- The manifest is plain text on purpose: the iPad shortcut uses the same format, and
+  "does the text contain this line?" is a single action in Shortcuts.
 - Downloads are written to `file.part` and renamed when complete, so an interrupted run
   never leaves a broken file that looks finished. Leftover `.part` files are removed on
   the next run.
