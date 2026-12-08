@@ -56,8 +56,8 @@ Open a terminal in this folder:
 py main.py
 ```
 
-On the first run you choose your courses by number (or `all`) and whether to save
-Moodle HTML pages. The choice is saved in `config.json`; next time `py main.py` just
+On the first run you choose your courses by number (or `all`), whether to save
+Moodle HTML pages and whether to download only documents. The choice is saved in `config.json`; next time `py main.py` just
 syncs.
 
 | Command | What it does |
@@ -67,12 +67,14 @@ syncs.
 | `py main.py --all` | Like `--choose`, but also list courses hidden on the Dashboard |
 | `py main.py --html` | This run only: also save Moodle pages and assignment descriptions |
 | `py main.py --no-html` | This run only: do not save them |
+| `py main.py --docs-only` | This run only: only documents (PDF, slides, Word, Excel...) |
+| `py main.py --all-files` | This run only: every file type |
 | `py main.py --out PATH` | Save into `PATH` instead of `downloads/` |
 | `py auth.py --forget` | Delete the saved token |
 | `py show_course.py <id>` | Debug: show one course's structure, download nothing |
 
 `config.json` looks like [`config.example.json`](config.example.json): a list of course
-ids (names are only for readability) and `save_html`.
+ids (names are only for readability), `save_html` and `docs_only`.
 
 At the end a table shows per course how many files were new, updated, skipped and
 failed.
@@ -86,6 +88,11 @@ Drive path), or copy it via Finder / iTunes file sharing.
   `resource` and `folder` modules, Moodle pages as `<page>.html`, assignments with
   attachments as `<assignment>/description.html` plus the attachments.
   Names are sanitised (no `\ / : * ? " < > |`).
+- **Documents only** (optional, the default on iPad): only `pdf`, `doc(x)`, `ppt(x)`,
+  `pps(x)`, `xls(x)`, `odt/odp/ods`, `txt`, `rtf`, `md` and `epub` are downloaded. Other
+  files (Stata/R data, archives, videos...) are skipped and listed in the summary,
+  e.g. `Not downloaded (not a document): 12 (dta 8, csv 3, zip 1)`. Pages are not
+  filtered; `save_html` decides about them.
 - **Incremental:** a file is skipped when the local copy has the same size as Moodle's
   `filesize` and its modification time equals Moodle's `timemodified` (the script sets
   the mtime after each download). No database or manifest file is needed.

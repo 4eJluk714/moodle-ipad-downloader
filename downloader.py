@@ -9,6 +9,10 @@ Modules with real files (seen with show_course.py):
   as '<NN section>/<assignment>/description.html' plus the attachments.
 Everything else (url, label, forum, quiz, ...) is skipped.
 
+With docs_only=True (the iPad default) only documents are downloaded (see
+DOCUMENT_EXTENSIONS); Stata/R data, archives, videos... are skipped and counted, so the
+summary says what was left out. Pages are not filtered: save_html decides about them.
+
 Re-runs only download new and changed files: a file is skipped when the local copy
 has the same size as Moodle's 'filesize' and its mtime equals Moodle's 'timemodified'
 (set with os.utime after each download). No database or manifest needed.
@@ -23,7 +27,8 @@ shown; errors are reported as a short reason instead.
 import os
 import re
 import time
-from dataclasses import dataclass
+from collections import Counter
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import requests
@@ -45,6 +50,12 @@ CHUNK_SIZE = 64 * 1024
 CONNECTION_LOST = (requests.ConnectionError, requests.exceptions.ChunkedEncodingError)
 # Forbidden on Windows/iPad, plus control characters (0-31)
 INVALID_CHARS = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
+# "Documents only": what is useful on an iPad or in GoodNotes. A list of allowed types
+# (not of forbidden ones), so the download size stays predictable; the rest is counted.
+DOCUMENT_EXTENSIONS = frozenset({
+    "pdf", "doc", "docx", "ppt", "pptx", "pps", "ppsx", "xls", "xlsx",
+    "odt", "odp", "ods", "txt", "rtf", "md", "epub",
+})
 
 
 class DownloadError(MoodleError):
@@ -58,6 +69,8 @@ class DownloadResult:
     skipped: int = 0
     errors: int = 0
     bytes: int = 0  # downloaded in this run (skipped files do not count)
+    # not downloaded because of docs_only, per extension, e.g. {"dta": 8, "csv": 3}
+    filtered: Counter = field(default_factory=Counter)
 
 
 def sanitize_name(name: str, max_length: int = MAX_NAME_LENGTH) -> str:
@@ -79,6 +92,22 @@ def sanitize_name(name: str, max_length: int = MAX_NAME_LENGTH) -> str:
             name = name[:max_length]
         name = name.strip(" .")
     return name or "_"
+
+
+def file_type(filename: str) -> str:
+    """Return the lower-case extension without the dot ('pdf'), or '' if there is none."""
+    return Path(filename).suffix.lower().lstrip(".")
+
+
+def is_document(filename: str) -> bool:
+    """True if the file is a document in the sense of docs_only (see DOCUMENT_EXTENSIONS)."""
+    return file_type(filename) in DOCUMENT_EXTENSIONS
+
+
+def describe_types(counts: Counter) -> str:
+    """'12 (dta 8, csv 3, no extension 1)': most common first, for the summary line."""
+    parts = [f"{ext or 'no extension'} {n}" for ext, n in counts.most_common()]
+    return f"{sum(counts.values())} ({', '.join(parts)})"
 
 
 def section_folder_name(section: dict) -> str:
@@ -133,7 +162,8 @@ def plan_page(module: dict, section_dir: Path, used: set[str]) -> list[tuple[dic
 
 
 def plan_downloads(
-    sections: list[dict], used: set[str] | None = None, save_html: bool = True
+    sections: list[dict], used: set[str] | None = None, save_html: bool = True,
+    docs_only: bool = False, filtered: Counter | None = None,
 ) -> list[tuple[dict, Path]]:
     """Return (file item, path relative to the course folder) for every file to download.
 
@@ -141,6 +171,9 @@ def plan_downloads(
     are skipped silently. Pass the same `used` set to plan_assignments so that
     assignments and section files never get the same path.
     save_html=False skips 'page' modules (their .html and _files folder).
+    docs_only=True skips files of resources and folders that are not documents and
+    counts them per extension in `filtered` (if given). The path is reserved anyway,
+    so a file keeps the same name whether the filter is on or off.
     """
     planned: list[tuple[dict, Path]] = []
     used = set() if used is None else used
@@ -163,19 +196,25 @@ def plan_downloads(
                     folder = with_subfolders(
                         folder / sanitize_name(module.get("name", "")), item.get("filepath", "/")
                     )
-                path = folder / sanitize_name(item.get("filename", ""))
-                planned.append((item, unique_path(path, used)))
+                path = unique_path(folder / sanitize_name(item.get("filename", "")), used)
+                if docs_only and not is_document(item.get("filename", "")):
+                    if filtered is not None:
+                        filtered[file_type(item.get("filename", ""))] += 1
+                    continue
+                planned.append((item, path))
     return planned
 
 
 def plan_assignments(
-    assignments: list[dict], sections: list[dict], used: set[str]
+    assignments: list[dict], sections: list[dict], used: set[str],
+    docs_only: bool = False, filtered: Counter | None = None,
 ) -> tuple[list[tuple[dict, Path]], list[tuple[Path, str]]]:
     """Return (attachments to download, (description path, intro html) to write).
 
     The section comes from cmid: core_course_get_contents lists each assignment as a
     module whose 'id' is that cmid. Assignments without attachments are skipped, and so
     are those not in the course contents (hidden from the student).
+    docs_only / filtered work as in plan_downloads, for the attachments.
     """
     section_of_cmid = {
         module.get("id"): section
@@ -196,7 +235,12 @@ def plan_assignments(
             path = with_subfolders(folder, item.get("filepath", "/")) / sanitize_name(
                 item.get("filename", "")
             )
-            downloads.append((item, unique_path(path, used)))
+            path = unique_path(path, used)
+            if docs_only and not is_document(item.get("filename", "")):
+                if filtered is not None:
+                    filtered[file_type(item.get("filename", ""))] += 1
+                continue
+            downloads.append((item, path))
     return downloads, descriptions
 
 
@@ -371,7 +415,7 @@ def format_mb(num_bytes: int) -> str:
 
 
 def download_course(
-    token: str, course: dict, target_dir: Path, save_html: bool = True
+    token: str, course: dict, target_dir: Path, save_html: bool = True, docs_only: bool = False
 ) -> DownloadResult:
     """Download new and changed files of one course into target_dir/<course name>/...
 
@@ -380,17 +424,22 @@ def download_course(
     Files that are already up to date (see is_up_to_date) are skipped.
     save_html=False skips pages and assignment descriptions; assignment attachments
     are downloaded anyway. HTML files from earlier runs stay on disk.
+    docs_only=True downloads only documents; the others are counted in result.filtered.
     """
     course_id = course["id"]
     course_dir = target_dir / sanitize_name(course["fullname"])
     sections = get_course_contents(token, course_id)
     used: set[str] = set()
-    planned = plan_downloads(sections, used, save_html)
-    assign_files, descriptions = plan_assignments(load_assignments(token, course_id), sections, used)
+    result = DownloadResult()
+    planned = plan_downloads(sections, used, save_html, docs_only, result.filtered)
+    assign_files, descriptions = plan_assignments(
+        load_assignments(token, course_id), sections, used, docs_only, result.filtered
+    )
     planned += assign_files
     if not save_html:
         descriptions = []
-    result = DownloadResult()
+    if result.filtered:
+        print(f"Not downloaded (not a document): {describe_types(result.filtered)}")
     total = len(planned) + len(descriptions)
 
     keep = {course_dir / path for _, path in planned} | {course_dir / path for path, _ in descriptions}

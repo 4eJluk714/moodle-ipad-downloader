@@ -1,7 +1,10 @@
 """Read and write config.json: which courses to sync and whether to save HTML.
 
 Format (see config.example.json):
-    {"courses": [{"id": 12345, "name": "Konsumentenverhalten"}], "save_html": false}
+    {"courses": [{"id": 12345, "name": "Konsumentenverhalten"}], "save_html": false,
+     "docs_only": false}
+
+'docs_only' was added in stage 2 and is optional: older files without it still load.
 
 'name' is only there so the file is readable when edited by hand; the folder name
 always comes fresh from Moodle. config.json holds no secrets (the token lives in the
@@ -26,6 +29,8 @@ def load_config(path: Path = CONFIG_PATH) -> dict | None:
         if not isinstance(config["save_html"], bool) or not all(
             isinstance(course["id"], int) for course in courses
         ):
+            raise ValueError
+        if not isinstance(config.get("docs_only", False), bool):
             raise ValueError
     except (OSError, ValueError, KeyError, TypeError):
         # json.JSONDecodeError is a ValueError

@@ -93,7 +93,8 @@ def test_config_roundtrip_keeps_umlauts(tmp_path):
     assert load_config(path) == config
 
 
-@pytest.mark.parametrize("text", ["{not json", '{"courses": []}', '{"courses": [{"id": "x"}], "save_html": false}'])
+@pytest.mark.parametrize("text", ["{not json", '{"courses": []}', '{"courses": [{"id": "x"}], "save_html": false}',
+                                  '{"courses": [], "save_html": false, "docs_only": "yes"}'])
 def test_damaged_config_gives_friendly_error(tmp_path, text):
     path = tmp_path / "config.json"
     path.write_text(text, encoding="utf-8")
@@ -110,13 +111,15 @@ def test_example_config_is_valid():
 def test_first_run_asks_saves_and_syncs(mocked, capsys):
     download, config_path, out = mocked
     # list is sorted: 1 Konsumentenverhalten, 2 Mikroökonomik, 3 Statistik
-    run(["--out", str(out)], config_path, answers("5", "1, 3", "y"))
+    run(["--out", str(out)], config_path, answers("5", "1, 3", "y", "n"))
 
     config = json.loads(config_path.read_text(encoding="utf-8"))
     assert config == {"courses": [{"id": 22, "name": "Konsumentenverhalten"},
-                                  {"id": 11, "name": "Statistik"}], "save_html": True}
-    synced = [(call.args[1]["id"], call.args[2], call.args[3]) for call in download.call_args_list]
-    assert synced == [(22, out, True), (11, out, True)]
+                                  {"id": 11, "name": "Statistik"}],
+                      "save_html": True, "docs_only": False}
+    synced = [(call.args[1]["id"], call.args[2], call.args[3], call.args[4])
+              for call in download.call_args_list]
+    assert synced == [(22, out, True, False), (11, out, True, False)]
     output = capsys.readouterr().out
     assert "1. Konsumentenverhalten  (id 22)" in output
     assert "5 is not in the list" in output
@@ -142,17 +145,47 @@ def test_html_flag_overrides_config_for_one_run(mocked):
 def test_choose_asks_again(mocked):
     _, config_path, out = mocked
     save_config({"courses": [{"id": 33, "name": "Mikro"}], "save_html": False}, config_path)
-    run(["--choose", "--out", str(out)], config_path, answers("all", ""))
+    run(["--choose", "--out", str(out)], config_path, answers("all", "", ""))
     config = load_config(config_path)
     assert [c["id"] for c in config["courses"]] == [22, 33, 11]
     assert config["save_html"] is False  # empty answer = default No
+    assert config["docs_only"] is False  # on the PC the default is: every file type
 
 
 def test_all_lists_hidden_courses_too(mocked):
     _, config_path, out = mocked
     # sorted: Alter Kurs, Konsumentenverhalten, Mikroökonomik, Statistik
-    run(["--all", "--out", str(out)], config_path, answers("1", "n"))
+    run(["--all", "--out", str(out)], config_path, answers("1", "n", "y"))
     assert load_config(config_path)["courses"] == [{"id": 44, "name": "Alter Kurs"}]
+    assert load_config(config_path)["docs_only"] is True
+
+
+# --- step 2.2a: documents only -------------------------------------------
+
+def test_parse_args_docs_flags():
+    assert main.parse_args([]).docs_only is None
+    assert main.parse_args(["--docs-only"]).docs_only is True
+    assert main.parse_args(["--all-files"]).docs_only is False
+    with pytest.raises(SystemExit):
+        main.parse_args(["--docs-only", "--all-files"])
+
+
+def test_old_config_without_docs_only_still_downloads_everything(mocked):
+    download, config_path, out = mocked
+    save_config({"courses": [{"id": 33, "name": "Mikro"}], "save_html": False}, config_path)
+    run(["--out", str(out)], config_path)  # asks nothing
+    assert download.call_args.args[4] is False
+
+
+def test_docs_flags_override_config_for_one_run(mocked):
+    download, config_path, out = mocked
+    save_config({"courses": [{"id": 33, "name": "Mikro"}], "save_html": False,
+                 "docs_only": True}, config_path)
+    run(["--out", str(out)], config_path)
+    assert download.call_args.args[4] is True
+    run(["--all-files", "--out", str(out)], config_path)
+    assert download.call_args.args[4] is False
+    assert load_config(config_path)["docs_only"] is True  # not saved
 
 
 def test_hidden_course_still_syncs_without_all(mocked):
@@ -241,3 +274,19 @@ def test_print_summary_totals(capsys):
     output = capsys.readouterr().out
     assert "2.0 MB downloaded" in output
     assert "..." in output  # long name shortened
+
+
+def test_print_summary_lists_skipped_file_types(capsys):
+    from collections import Counter
+    main.print_summary([
+        ("Ökonometrie", DownloadResult(new=1, filtered=Counter({"dta": 8, "csv": 3}))),
+        ("Statistik", DownloadResult(new=1, filtered=Counter({"dta": 1}))),
+    ])
+    output = capsys.readouterr().out
+    assert "Not downloaded (not a document): 12 (dta 9, csv 3)" in output
+    assert "--all-files" in output
+
+
+def test_print_summary_without_filtered_files_says_nothing_about_it(capsys):
+    main.print_summary([("Statistik", DownloadResult(new=1))])
+    assert "not a document" not in capsys.readouterr().out

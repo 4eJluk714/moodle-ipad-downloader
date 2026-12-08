@@ -6,10 +6,14 @@ from unittest.mock import MagicMock, patch
 import pytest
 import requests
 
+from collections import Counter
+
 from downloader import (
     DownloadError,
+    describe_types,
     download_course,
     download_file,
+    is_document,
     is_up_to_date,
     mask_token,
     plan_assignments,
@@ -542,3 +546,77 @@ def test_page_with_zero_filesize_is_skipped_on_second_run(mock_get, tmp_path):
     second = run_course(mock_get, sections, tmp_path)
     assert (second.new, second.updated, second.skipped) == (0, 0, 1)
     mock_get.assert_not_called()
+
+
+
+# --- step 2.2a: documents only ----------------------------------------------
+
+def test_is_document_ignores_case_and_rejects_data_files():
+    assert is_document("Folie 1.PDF") and is_document("blatt.docx") and is_document("x.pptx")
+    assert not is_document("daten.dta") and not is_document("code.do")
+    assert not is_document("archive.zip") and not is_document("README")
+
+
+def test_describe_types_most_common_first():
+    assert describe_types(Counter({"csv": 3, "dta": 8, "": 1})) == "12 (dta 8, csv 3, no extension 1)"
+
+
+MIXED_SECTIONS = [{"id": 1, "section": 0, "name": "General", "modules": [
+    {"modname": "resource", "name": "Data", "contents": [
+        fake_file("folie.pdf"), fake_file("daten.dta"), fake_file("daten2.dta"),
+    ]},
+    {"modname": "folder", "name": "Material", "contents": [
+        fake_file("Blatt.DOCX"), fake_file("code.zip", filepath="/Sub/"),
+    ]},
+    page("Infos", fake_file("index.html"), fake_file("bild.png")),
+]}]
+
+
+def test_plan_downloads_docs_only_skips_and_counts_non_documents():
+    filtered = Counter()
+    planned = plan_downloads(MIXED_SECTIONS, docs_only=True, filtered=filtered)
+    paths = [p.as_posix() for _, p in planned]
+    assert paths == ["00 General/folie.pdf", "00 General/Material/Blatt.DOCX",
+                     "00 General/Infos.html", "00 General/Infos_files/bild.png"]  # pages untouched
+    assert filtered == Counter({"dta": 2, "zip": 1})
+
+
+def test_plan_downloads_without_docs_only_keeps_everything():
+    filtered = Counter()
+    planned = plan_downloads(MIXED_SECTIONS, filtered=filtered)
+    assert len(planned) == 7
+    assert not filtered
+
+
+def test_docs_only_does_not_change_names_of_kept_files():
+    """Filtered files still reserve their path, so kept files get the same names either way."""
+    sections = [{"id": 1, "section": 0, "name": "G", "modules": [
+        {"modname": "resource", "name": "A", "contents": [fake_file("blatt.pdf")]},
+        {"modname": "resource", "name": "B", "contents": [fake_file("Blatt.pdf")]},
+        {"modname": "resource", "name": "C", "contents": [fake_file("x.dta")]},
+    ]}]
+    with_filter = [p for _, p in plan_downloads(sections, docs_only=True)]
+    without = [p for _, p in plan_downloads(sections)]
+    assert with_filter == without[:2]
+
+
+def test_plan_assignments_docs_only_filters_attachments():
+    sections = [{"id": 1, "section": 3, "name": "Abgaben", "modules": [assign_module(7)]}]
+    assignments = [assignment(7, "Blatt 1", [fake_file("aufgabe.pdf"), fake_file("daten.csv")])]
+    filtered = Counter()
+    downloads, descriptions = plan_assignments(assignments, sections, set(), True, filtered)
+    assert [p.name for _, p in downloads] == ["aufgabe.pdf"]
+    assert len(descriptions) == 1
+    assert filtered == Counter({"csv": 1})
+
+
+@patch("downloader.requests.get")
+def test_download_course_docs_only_reports_what_was_left_out(mock_get, tmp_path, capsys):
+    mock_get.return_value = fake_get_response()
+    with patch("downloader.get_course_contents", return_value=MIXED_SECTIONS), \
+         patch("downloader.get_assignments", return_value=[]):
+        result = download_course(FAKE_TOKEN, FAKE_COURSE, tmp_path, save_html=False, docs_only=True)
+    assert (result.new, result.errors) == (2, 0)
+    assert result.filtered == Counter({"dta": 2, "zip": 1})
+    assert "Not downloaded (not a document): 3 (dta 2, zip 1)" in capsys.readouterr().out
+    assert not (tmp_path / COURSE_DIR_NAME / "00 General" / "daten.dta").exists()

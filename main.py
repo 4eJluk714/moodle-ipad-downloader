@@ -6,6 +6,8 @@ Usage (in a terminal opened in this folder):
     py main.py --all         like --choose, but also list courses hidden on the Dashboard
     py main.py --html        this run: also save Moodle pages and assignment descriptions
     py main.py --no-html     this run: do not save them
+    py main.py --docs-only   this run: only documents (PDF, slides, Word, Excel...)
+    py main.py --all-files   this run: every file type (Stata/R data, archives...)
     py main.py --out PATH    save into PATH instead of downloads/
 
 The choice is saved in config.json (git-ignored). The token is kept in the Windows
@@ -17,7 +19,7 @@ from typing import Callable
 
 from auth import get_token
 from config import CONFIG_PATH, load_config, save_config
-from downloader import DownloadResult, download_course, format_mb
+from downloader import DownloadResult, describe_types, download_course, format_mb
 from moodle_api import MoodleError, TokenExpiredError, get_enrolled_courses
 
 # Next to this script, so it is always the git-ignored folder, wherever you run it from
@@ -40,6 +42,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                       help="this run: save Moodle pages and assignment descriptions")
     html.add_argument("--no-html", dest="html", action="store_const", const=False,
                       help="this run: do not save them")
+    docs = parser.add_mutually_exclusive_group()
+    docs.add_argument("--docs-only", dest="docs_only", action="store_const", const=True,
+                      help="this run: download only documents (PDF, slides, Word, Excel...)")
+    docs.add_argument("--all-files", dest="docs_only", action="store_const", const=False,
+                      help="this run: download every file type")
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT, help="target folder")
     return parser.parse_args(argv)
 
@@ -86,8 +93,15 @@ def ask_save_html(input_func: Callable[[str], str] = input) -> bool:
     return answer.strip().lower() in ("y", "yes")
 
 
+def ask_docs_only(input_func: Callable[[str], str] = input) -> bool:
+    """Ask once; default No on the PC (everything), the iPad shortcut defaults to Yes."""
+    answer = input_func("Download only documents (PDF, slides, Word, Excel...), "
+                        "skipping Stata/R data, archives and videos? [y/N] ")
+    return answer.strip().lower() in ("y", "yes")
+
+
 def choose(token: str, show_all: bool, input_func: Callable[[str], str] = input) -> dict:
-    """Ask which courses to sync and whether to save HTML; return the new config."""
+    """Ask which courses to sync, whether to save HTML and file types; return the new config."""
     courses = get_enrolled_courses(token, EVERYTHING if show_all else VISIBLE)
     if not courses:
         hint = "" if show_all else " Courses hidden on the Dashboard are listed with: py main.py --all"
@@ -95,9 +109,11 @@ def choose(token: str, show_all: bool, input_func: Callable[[str], str] = input)
     courses.sort(key=lambda c: c["fullname"].casefold())
     chosen = ask_courses(courses, input_func)
     save_html = ask_save_html(input_func)
+    docs_only = ask_docs_only(input_func)
     return {
         "courses": [{"id": c["id"], "name": c["fullname"]} for c in chosen],
         "save_html": save_html,
+        "docs_only": docs_only,
     }
 
 
@@ -106,7 +122,16 @@ def resolve_save_html(html_flag: bool | None, config: dict) -> bool:
     return config["save_html"] if html_flag is None else html_flag
 
 
-def sync(token: str, config: dict, out_dir: Path, save_html: bool) -> list[tuple[str, DownloadResult]]:
+def resolve_docs_only(docs_flag: bool | None, config: dict) -> bool:
+    """--docs-only / --all-files win for this run; otherwise the saved setting.
+
+    Configs from before stage 2 have no 'docs_only': they keep downloading everything.
+    """
+    return config.get("docs_only", False) if docs_flag is None else docs_flag
+
+
+def sync(token: str, config: dict, out_dir: Path, save_html: bool,
+         docs_only: bool = False) -> list[tuple[str, DownloadResult]]:
     """Download every chosen course; return (course name, result) per course.
 
     Courses are looked up by id among ALL courses, hidden ones included: a course
@@ -126,7 +151,7 @@ def sync(token: str, config: dict, out_dir: Path, save_html: bool) -> list[tuple
         name = course["fullname"]
         print(f"\n=== {name} ===")
         try:
-            result = download_course(token, course, out_dir, save_html)
+            result = download_course(token, course, out_dir, save_html, docs_only)
         except TokenExpiredError:
             raise
         except MoodleError as error:
@@ -158,9 +183,13 @@ def print_summary(results: list[tuple[str, DownloadResult]]) -> DownloadResult:
         total.skipped += result.skipped
         total.errors += result.errors
         total.bytes += result.bytes
+        total.filtered.update(result.filtered)
     print("-" * len(header))
     print(row("Total", total))
     print(f"\n{format_mb(total.bytes)} downloaded.")
+    if total.filtered:
+        print(f"Not downloaded (not a document): {describe_types(total.filtered)}. "
+              "Get them with: py main.py --all-files")
     return total
 
 
@@ -178,7 +207,8 @@ def main(argv: list[str] | None = None, config_path: Path = CONFIG_PATH,
               "Next time just run: py main.py (change it with --choose)")
 
     save_html = resolve_save_html(args.html, config)
-    results = sync(token, config, args.out, save_html)
+    docs_only = resolve_docs_only(args.docs_only, config)
+    results = sync(token, config, args.out, save_html, docs_only)
     print_summary(results)
     print(f"Saved in: {args.out.resolve()}")
 

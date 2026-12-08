@@ -3,5 +3,6 @@
     {"id": 12345, "name": "Example Course: Microeconomics"},
     {"id": 67890, "name": "Example Course: Statistics"}
   ],
-  "save_html": false
+  "save_html": false,
+  "docs_only": false
 }
