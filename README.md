@@ -142,6 +142,9 @@ py -m pytest
 ```
 
 Tests use fake data and mocks only; they never contact a real Moodle.
+`tests/test_e2e.py` runs the whole program against a fake Moodle server on localhost
+(real HTTP requests, fake token) and checks on every request that the token is sent
+in the POST body for API calls and only as a URL parameter for file downloads.
 
 ## License
 
