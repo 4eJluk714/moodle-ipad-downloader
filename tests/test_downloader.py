@@ -10,6 +10,7 @@ from collections import Counter
 
 from downloader import (
     DownloadError,
+    build_links_page,
     describe_types,
     download_course,
     download_file,
@@ -258,7 +259,7 @@ def test_download_course_continues_after_error(_contents, _assign, mock_get, tmp
 
     result = download_course(FAKE_TOKEN, FAKE_COURSE, tmp_path)
 
-    assert (result.new, result.updated, result.skipped, result.errors) == (2, 0, 0, 1)
+    assert (result.new, result.updated, result.skipped, result.errors) == (3, 0, 0, 1)  # + Links.html
     assert result.bytes == 22
     course_dir = tmp_path / "Mikroökonomik_ WiSe 26_27"
     assert (course_dir / "00 General" / "folie1.pdf").read_bytes() == b"hello world"
@@ -727,3 +728,51 @@ def test_failed_download_is_not_added_to_manifest(mock_get, tmp_path):
     result = run_course(mock_get, ONE_SECTION, tmp_path)
     assert result.errors == 2
     assert load_manifest(tmp_path / MANIFEST) == set()
+
+
+
+# --- step 2.2c: Links.html ---------------------------------------------------
+
+def url_module(name, url):
+    return {"modname": "url", "name": name, "contents": [
+        {"type": "url", "filename": name, "fileurl": url}]}
+
+
+LINK_SECTIONS = [
+    {"id": 1, "section": 0, "name": "General", "modules": [
+        url_module("Zoom <Vorlesung>", "https://zoom.example/j/1?pwd=a&b=c"),
+        {"modname": "resource", "name": "Slides", "contents": [fake_file("folie1.pdf")]},
+    ]},
+    {"id": 2, "section": 1, "name": "", "modules": [url_module("PINGO", "https://pingo.example")]},
+    {"id": 3, "section": 2, "name": "No links", "modules": []},
+]
+
+
+def test_build_links_page_groups_by_section_and_escapes():
+    page_html = build_links_page("Mikro & Makro", LINK_SECTIONS)
+    assert "<title>Links: Mikro &amp; Makro</title>" in page_html
+    assert "<h2>General</h2>" in page_html and "<h2>Section 1</h2>" in page_html
+    assert "No links" not in page_html
+    assert '<a href="https://zoom.example/j/1?pwd=a&amp;b=c">Zoom &lt;Vorlesung&gt;</a>' in page_html
+    assert page_html.index("Zoom") < page_html.index("PINGO")  # course order
+
+
+def test_build_links_page_none_without_links_and_strips_tokens():
+    assert build_links_page("Kurs", ONE_SECTION) is None
+    sections = [{"id": 1, "section": 0, "name": "G", "modules": [
+        url_module("Moodle", f"https://moodle.example/x.php?id=5&token={FAKE_TOKEN}")]}]
+    page_html = build_links_page("Kurs", sections)
+    assert FAKE_TOKEN not in page_html and "x.php?id=5" in page_html
+
+
+@patch("downloader.requests.get")
+def test_links_page_is_written_once_and_even_without_html(mock_get, tmp_path, capsys):
+    mock_get.return_value = fake_get_response()
+    first = run_course(mock_get, LINK_SECTIONS, tmp_path, save_html=False)
+    links = tmp_path / COURSE_DIR_NAME / "Links.html"
+    assert first.new == 2  # folie1.pdf + Links.html
+    assert "PINGO" in links.read_text(encoding="utf-8-sig")
+
+    second = run_course(mock_get, LINK_SECTIONS, tmp_path, save_html=False)
+    assert (second.new, second.updated, second.skipped) == (0, 0, 2)
+    assert "Skipped (up to date): Links.html" in capsys.readouterr().out

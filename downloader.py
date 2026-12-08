@@ -7,7 +7,8 @@ Modules with real files (seen with show_course.py):
 - 'assign': no contents in core_course_get_contents, so description and attachments
   come from mod_assign_get_assignments; only assignments with attachments are saved,
   as '<NN section>/<assignment>/description.html' plus the attachments.
-Everything else (url, label, forum, quiz, ...) is skipped.
+Links ('url' modules: Zoom, PINGO, textbooks...) are collected into one 'Links.html'
+per course, grouped by section. Everything else (label, forum, quiz, ...) is skipped.
 
 With docs_only=True (the iPad default) only documents are downloaded (see
 DOCUMENT_EXTENSIONS); Stata/R data, archives, videos... are skipped and counted, so the
@@ -31,6 +32,7 @@ Security: file downloads (webservice/pluginfile.php) need the token as a URL
 parameter, so the raw error text from requests (which contains that URL) is never
 shown; errors are reported as a short reason instead.
 """
+import html
 import os
 import re
 import time
@@ -52,6 +54,7 @@ from moodle_api import (
 
 MODULES_WITH_FILES = {"resource", "folder", "page"}
 DESCRIPTION_FILE = "description.html"
+LINKS_FILE = "Links.html"
 MAX_NAME_LENGTH = 80  # per name; keeps the whole path well under Windows' 260 limit
 CHUNK_SIZE = 64 * 1024
 # ChunkedEncodingError: the connection broke in the middle of the file
@@ -256,6 +259,55 @@ def plan_assignments(
     return downloads, descriptions
 
 
+LINKS_PAGE = """<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Links: {title}</title>
+<style>
+body {{ font-family: -apple-system, system-ui, sans-serif; max-width: 42em;
+       margin: 2em auto; padding: 0 1em; line-height: 1.5; }}
+h2 {{ font-size: 1.1em; margin-top: 1.6em; }}
+a {{ word-break: break-word; }}
+footer {{ margin-top: 2em; color: #777; font-size: 0.85em; }}
+</style>
+</head>
+<body>
+<h1>{title}</h1>
+{body}<footer>All links of this Moodle course, collected by moodle-ipad-downloader.</footer>
+</body>
+</html>
+"""
+
+
+def build_links_page(course_name: str, sections: list[dict]) -> str | None:
+    """Return an HTML page with the course's links ('url' modules) by section, or None.
+
+    Pure function. Names and URLs are HTML-escaped; token parameters are removed
+    (defensive: links point to other sites and should carry none).
+    """
+    body = ""
+    for section in sections:
+        links = [
+            (module.get("name") or item.get("filename") or item.get("fileurl"), item["fileurl"])
+            for module in section.get("modules", [])
+            if module.get("modname") == "url"
+            for item in module.get("contents", [])
+            if item.get("type") == "url" and item.get("fileurl")
+        ]
+        if not links:
+            continue
+        heading = section.get("name") or f"Section {section.get('section', 0)}"
+        body += f"<h2>{html.escape(heading)}</h2>\n<ul>\n"
+        for name, url in links:
+            body += f'<li><a href="{html.escape(without_secrets(url))}">{html.escape(name)}</a></li>\n'
+        body += "</ul>\n"
+    if not body:
+        return None
+    return LINKS_PAGE.format(title=html.escape(course_name), body=body)
+
+
 def mask_token(text: str, token: str) -> str:
     """Replace the token in text with '***' (requests puts full URLs in error messages)."""
     return text.replace(token, "***") if token else text
@@ -307,10 +359,14 @@ def manifest_line(item: dict) -> str | None:
     url = item.get("fileurl")
     if not modified or not url:
         return None
+    return f"{modified} {without_secrets(url)}"
+
+
+def without_secrets(url: str) -> str:
+    """Return url without 'token'/'wstoken' query parameters (all others are kept)."""
     parts = urlsplit(url)
     query = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k not in SECRET_PARAMS]
-    url = urlunsplit(parts._replace(query=urlencode(query)))
-    return f"{modified} {url}"
+    return urlunsplit(parts._replace(query=urlencode(query)))
 
 
 def load_manifest(path: Path) -> set[str]:
@@ -418,9 +474,9 @@ def download_once(url: str, token: str, dest: Path, mtime: int | None = None) ->
 
 
 def write_description(path: Path, text: str) -> str:
-    """Write an assignment intro to path; return 'new', 'updated' or 'skipped'.
+    """Write an assignment intro (or Links.html) to path; return 'new', 'updated' or 'skipped'.
 
-    The intro has no filesize/timemodified, so 'up to date' means: same content.
+    Such text has no filesize/timemodified, so 'up to date' means: same content.
     Saved as UTF-8 with BOM: the intro itself stays as Moodle sent it, but without a
     BOM or charset tag Safari on iPad may show umlauts as garbage.
     """
@@ -488,6 +544,11 @@ def download_course(
     planned += assign_files
     if not save_html:
         descriptions = []
+    # Links.html is written like a description (only when its content changed), but
+    # always: a list of links is useful even without Moodle's HTML pages
+    links_page = build_links_page(course["fullname"], sections)
+    if links_page:
+        descriptions.append((unique_path(Path(LINKS_FILE), used), links_page))
     if result.filtered:
         print(f"Not downloaded (not a document): {describe_types(result.filtered)}")
     total = len(planned) + len(descriptions)

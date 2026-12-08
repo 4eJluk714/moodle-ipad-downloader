@@ -87,7 +87,9 @@ Drive path), or copy it via Finder / iTunes file sharing.
 
 - Saved per course: `Course/NN Section/Folder/file`. Files and folders come from
   `resource` and `folder` modules, Moodle pages as `<page>.html`, assignments with
-  attachments as `<assignment>/description.html` plus the attachments.
+  attachments as `<assignment>/description.html` plus the attachments. All links of a
+  course (Zoom, PINGO, textbooks... = Moodle `url` modules) are collected into one
+  `Links.html` in the course folder, grouped by section.
   Names are sanitised (no `\ / : * ? " < > |`).
 - **Documents only** (optional, the default on iPad): only `pdf`, `doc(x)`, `ppt(x)`,
   `pps(x)`, `xls(x)`, `odt/odp/ods`, `txt`, `rtf`, `md` and `epub` are downloaded. Other
@@ -128,9 +130,8 @@ Drive path), or copy it via Finder / iTunes file sharing.
 - Links and images inside saved HTML pages point to Moodle (they need a login).
 - If you edit a downloaded file locally and the file changes on Moodle, your local copy
   is overwritten on the next sync.
-- No filter by file type yet.
-- Only files, folders, pages and assignment attachments are downloaded; URLs, forums,
-  quizzes etc. are skipped.
+- Only files, folders, pages, assignment attachments and links (as `Links.html`) are
+  saved; forums, quizzes etc. are skipped.
 - Tested only on Windows and Moodle 4.5 at HU Berlin.
 
 ## Development
