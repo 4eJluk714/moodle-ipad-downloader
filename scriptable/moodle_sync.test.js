@@ -1,0 +1,233 @@
+// Tests for MoodleSync.js under Node.js (no Scriptable, no network): run with
+//   node --test scriptable/
+// Pure functions are tested directly; sync() runs against an in-memory file system and
+// a fake Moodle that checks where the token is sent.
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const m = require("./MoodleSync.js");
+
+const FAKE_TOKEN = "FAKE_TOKEN_123";
+const MTIME = 1760000000;
+const BASE = "https://moodle.example/webservice/pluginfile.php/7/mod_resource/content/1/";
+
+// --- pure functions: same cases as the Python tests ---------------------------
+
+test("sanitizeName replaces invalid characters and collapses spaces", () => {
+  assert.equal(m.sanitizeName('a/b:c*d?"e<f>g|h'), "a_b_c_d__e_f_g_h");
+  assert.equal(m.sanitizeName("  Folie \t 1 . "), "Folie 1");
+  assert.equal(m.sanitizeName("Übung 🎉.pdf"), "Übung 🎉.pdf");
+  assert.equal(m.sanitizeName(""), "_");
+});
+
+test("sanitizeName shortens long names but keeps the extension", () => {
+  const name = m.sanitizeName("x".repeat(100) + ".pdf");
+  assert.equal(name.length, 80);
+  assert.ok(name.endsWith(".pdf"));
+  assert.equal(m.sanitizeName("y".repeat(100)).length, 80);
+});
+
+test("unescapeHtml decodes entities and trims", () => {
+  assert.equal(m.unescapeHtml(" Python for ML &amp; AI "), "Python for ML & AI");
+  assert.equal(m.unescapeHtml("&#252;bung &lt;1&gt; &#x41;"), "übung <1> A");
+  assert.equal(m.unescapeHtml("&unknown;"), "&unknown;");
+});
+
+test("sectionFolderName pads the number", () => {
+  assert.equal(m.sectionFolderName({ section: 3, name: "Übungen: Blätter" }), "03 Übungen_ Blätter");
+  assert.equal(m.sectionFolderName({ section: 12, name: "" }), "12 Section");
+});
+
+test("uniquePath numbers duplicates case-insensitively", () => {
+  const used = new Set();
+  assert.equal(m.uniquePath("a/Blatt.pdf", used), "a/Blatt.pdf");
+  assert.equal(m.uniquePath("a/blatt.pdf", used), "a/blatt (2).pdf");
+  assert.equal(m.uniquePath("a/BLATT.pdf", used), "a/BLATT (3).pdf");
+  assert.equal(m.uniquePath("a.b/Abgabe", used), "a.b/Abgabe");
+  assert.equal(m.uniquePath("a.b/abgabe", used), "a.b/abgabe (2)");
+});
+
+test("isDocument and fileType", () => {
+  assert.ok(m.isDocument("Folie 1.PDF") && m.isDocument("x.pptx"));
+  assert.ok(!m.isDocument("daten.dta") && !m.isDocument("README") && !m.isDocument("a.zip"));
+  assert.equal(m.fileType("archive.tar.gz"), "gz");
+});
+
+test("withoutSecrets removes token parameters only", () => {
+  assert.equal(m.withoutSecrets(`${BASE}a.pdf?forcedownload=1&token=${FAKE_TOKEN}`), `${BASE}a.pdf?forcedownload=1`);
+  assert.equal(m.withoutSecrets(`${BASE}a.pdf?token=x`), `${BASE}a.pdf`);
+  assert.equal(m.withoutSecrets(`${BASE}a.pdf`), `${BASE}a.pdf`);
+});
+
+test("manifestLine has the same format as the Python version", () => {
+  assert.equal(m.manifestLine({ timemodified: MTIME, fileurl: BASE + "a.pdf" }), `${MTIME} ${BASE}a.pdf`);
+  assert.equal(m.manifestLine({ fileurl: BASE + "a.pdf" }), null);
+});
+
+test("parseManifest and parseCourseIds ignore comments and junk", () => {
+  assert.deepEqual([...m.parseManifest("# head\r\n1 x\n\n2 y\n")], ["1 x", "2 y"]);
+  assert.deepEqual(m.parseCourseIds("12\r\n 34 \n\nabc\n"), [12, 34]);
+});
+
+test("downloadUrl and maskToken", () => {
+  assert.equal(m.downloadUrl(BASE + "a.pdf", "T"), BASE + "a.pdf?token=T");
+  assert.equal(m.downloadUrl(BASE + "a.pdf?forcedownload=1", "T"), BASE + "a.pdf?forcedownload=1&token=T");
+  assert.equal(m.maskToken(`failed ${BASE}a.pdf?token=${FAKE_TOKEN}`, FAKE_TOKEN), `failed ${BASE}a.pdf?token=***`);
+  assert.equal(m.maskToken("x?token=abc123 y", ""), "x?token=*** y");
+});
+
+const file = (name, extra = {}) => ({ type: "file", filename: name, filepath: "/", filesize: 5,
+  timemodified: MTIME, fileurl: BASE + name, ...extra });
+
+const SECTIONS = [
+  { section: 0, name: "Allgemeines", modules: [
+    { modname: "resource", name: "Folien", contents: [file("folie1.pdf")] },
+    { modname: "url", name: "Zoom", contents: [{ type: "url", fileurl: "https://zoom.example" }] },
+    { modname: "page", name: "Info", contents: [file("index.html")] },
+  ] },
+  { section: 1, name: "Übungen", modules: [
+    { modname: "folder", name: "Blätter", contents: [
+      file("blatt1.pdf"), file("daten.dta"), file("lösung.pdf", { filepath: "/Sub/" }),
+    ] },
+    { modname: "resource", name: "Not published yet" },
+  ] },
+];
+
+test("planDownloads: resource and folder files, documents only, filtered counted", () => {
+  const filtered = new Map();
+  const planned = m.planDownloads(SECTIONS, { filtered });
+  assert.deepEqual(planned.map((p) => p.path), [
+    "00 Allgemeines/folie1.pdf",
+    "01 Übungen/Blätter/blatt1.pdf",
+    "01 Übungen/Blätter/Sub/lösung.pdf",
+  ]);
+  assert.deepEqual([...filtered], [["dta", 1]]);
+  assert.equal(m.planDownloads(SECTIONS, { docsOnly: false }).length, 4);
+});
+
+test("describeTypes: most common first", () => {
+  assert.equal(m.describeTypes(new Map([["csv", 3], ["dta", 8], ["", 1]])), "12 (dta 8, csv 3, no extension 1)");
+});
+
+// --- sync() against a fake Moodle ------------------------------------------------
+
+function fakeEnv({ token = FAKE_TOKEN, courses = "5\n", sections = SECTIONS, expired = false } = {}) {
+  const store = new Map();
+  if (token) store.set(m.TOKEN_FILE, token + "\n");
+  if (courses !== null) store.set(m.COURSES_FILE, courses);
+  const env = {
+    store, gets: [], posts: [], violations: [], logs: [], failOnce: new Set(),
+    files: {
+      exists: (p) => store.has(p),
+      readString: (p) => store.get(p),
+      writeString: (p, t) => store.set(p, t),
+      writeData: (p, d) => store.set(p, d),
+      remove: (p) => store.delete(p),
+    },
+    http: {
+      async postForm(url, body) {
+        const fields = Object.fromEntries(new URLSearchParams(body));
+        env.posts.push(fields.wsfunction);
+        if (url !== m.REST_URL || url.includes(FAKE_TOKEN) || fields.wstoken !== FAKE_TOKEN) {
+          env.violations.push("API call without token in the POST body");
+        }
+        if (expired) return { status: 200, text: JSON.stringify({ exception: "x", errorcode: "invalidtoken" }) };
+        const answers = {
+          core_course_get_enrolled_courses_by_timeline_classification: {
+            courses: [{ id: 5, fullname: "Ökonometrie &amp; Daten " }, { id: 6, fullname: "Statistik" }],
+          },
+          core_course_get_contents: structuredClone(sections),
+        };
+        return { status: 200, text: JSON.stringify(answers[fields.wsfunction] ?? { exception: "x", errorcode: "nofunc" }) };
+      },
+      async getData(url) {
+        env.gets.push(url);
+        if (!url.includes(`token=${FAKE_TOKEN}`)) env.violations.push("download without token parameter");
+        const name = decodeURIComponent(url.split("/").pop().split("?")[0]);
+        if (env.failOnce.has(name)) {
+          env.failOnce.delete(name);
+          throw new Error(`timeout ${url}`); // contains the token, like real errors
+        }
+        return { status: 200, contentType: "application/pdf", data: `data of ${name}`, text: () => "" };
+      },
+    },
+    sleep: async () => {},
+    log: (t) => env.logs.push(t),
+  };
+  return env;
+}
+
+const COURSE = "Ökonometrie & Daten";
+
+test("first sync downloads documents into Course/NN Section/Folder and writes the manifest", async () => {
+  const env = fakeEnv();
+  const result = await m.sync(env);
+  assert.deepEqual(env.violations, []);
+  assert.equal(env.gets.length, 3);
+  assert.equal(env.store.get(`${COURSE}/01 Übungen/Blätter/Sub/lösung.pdf`), "data of lösung.pdf");
+  assert.ok(!env.store.has(`${COURSE}/01 Übungen/Blätter/daten.dta`));
+  const manifest = env.store.get(m.MANIFEST_FILE);
+  assert.ok(manifest.startsWith("# "));
+  assert.equal([...m.parseManifest(manifest)].length, 3);
+  assert.ok(!manifest.includes(FAKE_TOKEN));
+  assert.equal(result.courses[0].new, 3);
+  const summary = m.summaryText(result);
+  assert.match(summary, /Ökonometrie & Daten: 3 new, 0 updated, 0 skipped/);
+  assert.match(summary, /Not downloaded \(not a document\): 1 \(dta 1\)/);
+  assert.ok(!env.logs.join("\n").includes(FAKE_TOKEN));
+});
+
+test("second sync downloads nothing, deleted files stay deleted", async () => {
+  const env = fakeEnv();
+  await m.sync(env);
+  env.store.delete(`${COURSE}/00 Allgemeines/folie1.pdf`);
+  env.gets.length = 0;
+  const result = await m.sync(env);
+  assert.equal(env.gets.length, 0);
+  assert.equal(result.courses[0].skipped, 3);
+});
+
+test("a file changed on Moodle is downloaded again and counted as updated", async () => {
+  const env = fakeEnv();
+  await m.sync(env);
+  const changed = structuredClone(SECTIONS);
+  changed[0].modules[0].contents[0].timemodified = MTIME + 3600;
+  const env2 = fakeEnv({ sections: changed });
+  env2.store = env.store; // same iPad
+  Object.assign(env2.files, {
+    exists: (p) => env.store.has(p), readString: (p) => env.store.get(p),
+    writeString: (p, t) => env.store.set(p, t), writeData: (p, d) => env.store.set(p, d),
+  });
+  const result = await m.sync(env2);
+  assert.equal(env2.gets.length, 1);
+  assert.equal(result.courses[0].updated, 1);
+});
+
+test("one retry after a network error; the error text never contains the token", async () => {
+  const env = fakeEnv();
+  env.failOnce.add("folie1.pdf");
+  const result = await m.sync(env);
+  assert.equal(result.courses[0].new, 3);
+  assert.equal(result.courses[0].errors, 0);
+});
+
+test("a file that fails twice is counted, logged without token and retried next run", async () => {
+  const env = fakeEnv();
+  const original = env.http.getData;
+  env.http.getData = async (url) => {
+    if (url.includes("blatt1.pdf")) throw new Error(`failed ${url}`);
+    return original(url);
+  };
+  const result = await m.sync(env);
+  assert.equal(result.courses[0].errors, 1);
+  assert.ok(!env.logs.join("\n").includes(FAKE_TOKEN));
+  assert.ok(![...m.parseManifest(env.store.get(m.MANIFEST_FILE))].some((l) => l.includes("blatt1.pdf")));
+});
+
+test("friendly errors: no login, no courses, expired token, unknown course", async () => {
+  await assert.rejects(m.sync(fakeEnv({ token: "" })), /Run the Moodle Sync shortcut first/);
+  await assert.rejects(m.sync(fakeEnv({ courses: null })), /Choose courses/);
+  await assert.rejects(m.sync(fakeEnv({ expired: true })), (e) => e instanceof m.TokenExpiredError);
+  const result = await m.sync(fakeEnv({ courses: "999\n5\n" }));
+  assert.equal(result.courses[0].error, "you are no longer enrolled");
+  assert.equal(result.courses[1].new, 3);
+});

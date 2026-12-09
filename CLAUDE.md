@@ -16,10 +16,12 @@ in job interviews.
 
 ## Current stage
 Stage 2 — iPad MVP via the iOS Shortcuts app (work on the `stage-2` branch).
-Stage 1 (Python core, desktop) is done and is the reference implementation: the
-shortcut repeats its logic step by step. Shortcuts can't be generated as files, so
-they are built by hand on the iPad from instructions in `shortcut/BUILD.md`; the user
-tests them and reports back. Stage-2 changes to the Python core: download manifest,
+Stage 1 (Python core, desktop) is done and is the reference implementation. Shortcuts
+can't be generated as files, so the shortcut (login, course choice) is built by hand on
+the iPad from `shortcut/BUILD.md`; the download logic lives in the Scriptable script
+`scriptable/MoodleSync.js` (JavaScript, same logic as the Python core, tested with
+`node --test scriptable/moodle_sync.test.js`, no npm dependencies). The user tests on
+the iPad and reports back. Stage-2 changes to the Python core: download manifest,
 file-type filter ("documents only" by default on iPad), Links.html for url modules.
 The full plan lives in a separate Claude project; the user tells you which step we are
 on. Do only that step. If a request jumps ahead, say so and ask before doing it.

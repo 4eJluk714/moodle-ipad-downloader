@@ -108,77 +108,27 @@ manifest). The Python version also shows ids in its list.
 **Test:** choose 2 courses → alert "Courses: 2"; Files → Moodle/_settings/courses.txt
 contains two numbers, one per line.
 
-## v0.2: download the chosen courses (DRAFT, not tested on iPad yet)
+## v0.2: download with the Scriptable script (decided 09.12.2026)
 
-Replaces the placeholder of the *Download* case (step 41). Only `resource` and `folder`
-files for now; manifest, documents-only filter, pages, assignments and Links.html come
-in v0.3–v0.4. Nested Repeat blocks name their item *Repeat Item*, *Repeat Item 2*,
-*Repeat Item 3*, *Repeat Item 4* (inner = higher number).
+Building the download loops by hand (about 40 actions, four nested Repeat blocks) was
+too slow and error-prone, so the shortcut keeps the login and the course choice, and
+**Download** runs `scriptable/MoodleSync.js` in the free Scriptable app. The script has
+the same logic as the Python version and is tested under Node.js with a fake Moodle
+(`node --test scriptable/moodle_sync.test.js`).
 
-**Saved choice**
-1. Get File from Folder: folder *Moodle*, path `_settings/courses.txt`, Error If Not Found off
-2. If *File* does not have any value → Show Alert `Choose your courses first.` → Stop This Shortcut → End If
-3. Get Text from Input *(File)*
-4. Text: ⏎ *Text* ⏎ (a line break before and after: makes "is id 5 chosen?" safe, `5` is
-   not found inside `15`) → Set Variable `Chosen`
-5. Number `0` → Set Variable `Saved`
+**One-time setup**
+1. Install **Scriptable** from the App Store.
+2. Scriptable → Settings → **File Bookmarks** → + → **Pick Folder** → On My iPad → Moodle,
+   bookmark name exactly `Moodle` (the script can only reach this folder).
+3. Put `MoodleSync.js` into the Scriptable folder in Files (or create a new script named
+   `Moodle Sync` in Scriptable and paste the file's text).
 
-**Course loop** (over the course list from step 23)
+**In the shortcut** (case *Download* of the menu): replace the placeholder alert with
+Scriptable's **Run Script**: script `Moodle Sync`, **Run In App** on (downloads take
+longer than Shortcuts allows in the background).
 
-6. Get Dictionary Value for `courses` in *Contents of URL*
-7. Repeat with Each item in *Dictionary Value*
-8. &nbsp;&nbsp;Get Dictionary Value `id` in *Repeat Item* → Set Variable `CourseId`
-9. &nbsp;&nbsp;Text: ⏎ *CourseId* ⏎ → Set Variable `Needle`
-10. &nbsp;&nbsp;If *Chosen* contains *Needle*
-11. &nbsp;&nbsp;&nbsp;&nbsp;Get Dictionary Value `fullname` in *Repeat Item*
-12. &nbsp;&nbsp;&nbsp;&nbsp;Replace Text `&amp;` with `&`
-13. &nbsp;&nbsp;&nbsp;&nbsp;Replace Text `[\\/:*?"<>|]` with `_`, Regular Expression on
-14. &nbsp;&nbsp;&nbsp;&nbsp;Replace Text `^\s+|\s+$` with *(empty)*, Regular Expression on → Set Variable `CourseFolder`
-15. &nbsp;&nbsp;&nbsp;&nbsp;Get Contents of URL `https://moodle.hu-berlin.de/webservice/rest/server.php`,
-    POST, Form: `wstoken` = *Token*, `wsfunction` = `core_course_get_contents`,
-    `moodlewsrestformat` = `json`, `courseid` = *CourseId*
-
-**Section loop**
-
-16. &nbsp;&nbsp;&nbsp;&nbsp;Repeat with Each item in *Contents of URL*
-17. &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;Get Dictionary Value `section` in *Repeat Item 2*
-18. &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;Text `0` *Dictionary Value* → Replace Text `^0(?=\d\d)` with *(empty)*,
-    Regular Expression on (gives `03`, `12`) → Set Variable `SectionNo`
-19. &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;Get Dictionary Value `name` in *Repeat Item 2* → the same three Replace
-    Text actions as 12–14 → Set Variable `SectionName`
-20. &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;Get Dictionary Value `modules` in *Repeat Item 2*
-
-**Module loop**
-
-21. &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;Repeat with Each item in *Dictionary Value*
-22. &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;Get Dictionary Value `modname` in *Repeat Item 3*
-23. &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;Match Text `^(resource|folder)$`
-24. &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;If *Matches* has any value
-25. &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;If *Dictionary Value (modname)* is `folder`: Get Dictionary Value `name`
-    in *Repeat Item 3* → Replace Text as 13 → Text *Updated Text* `/`;
-    Otherwise: Text *(empty)*; End If → Set Variable `SubFolder` (*If Result*)
-26. &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;Get Dictionary Value `contents` in *Repeat Item 3*
-
-**File loop**
-
-27. &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;Repeat with Each item in *Dictionary Value*
-28. &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;Get Dictionary Value `type` in *Repeat Item 4* → If it is `file`
-29. &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;Get Dictionary Value `filepath` → Replace Text `^/` with *(empty)*,
-    Regular Expression on (`/` → empty, `/Sub/` → `Sub/`) → Set Variable `FilePath`
-30. &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;Get Dictionary Value `filename` → Replace Text as 13 → Set Variable `FileName`
-31. &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;Get Dictionary Value `fileurl` in *Repeat Item 4*
-32. &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;Get Contents of URL *Dictionary Value*, **POST**, Form: `token` = *Token*
-    (token in the body, not in the URL; to verify: if Moodle answers with an error, use
-    GET with *fileurl* + `?token=` *Token*, or `&token=` if the URL already has a `?`)
-33. &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;Set Name of *Contents of URL* to *FileName*
-34. &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;Save File, Ask Where to Save off, folder *Moodle*, Subpath
-    *CourseFolder* `/` *SectionNo* ` ` *SectionName* `/` *SubFolder* *FilePath* *FileName*,
-    Overwrite on
-35. &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;Calculate *Saved* + `1` → Set Variable `Saved`
-36. End If / End Repeat (file) / End If / End Repeat (module) / End Repeat (section) /
-    End If / End Repeat (course)
-37. Show Alert `Done. Files saved: ` *Saved*
-
-**Test:** choose one small course in v0.1b, run Download, compare the folders in Files
-with Moodle. Known gaps until v0.3: every run downloads everything again; data files
-(.dta, .csv) are included; names are not shortened (Python cuts at 80 characters).
+What the script does: reads `_settings/token.txt` and `_settings/courses.txt`, downloads
+`resource` and `folder` files of the chosen courses into
+`<Course>/<NN Section>/<Folder>/<file>`, documents only, skips files listed in
+`_settings/manifest.txt` (same format as Python) and shows a summary alert. An expired
+token is deleted, so the next shortcut run starts the login again.
