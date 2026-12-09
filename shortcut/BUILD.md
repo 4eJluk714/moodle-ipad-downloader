@@ -28,7 +28,7 @@ Values in `code` should be copied exactly (no extra spaces).
 - Dictionary keys containing dots do not work in Shortcuts (dots are key paths), which
   is why the manifest is a plain text file (see README).
 
-## v0.1a: token is saved automatically
+## v0.1a: token is saved automatically (tested on iPad, 09.12.2026)
 
 Folder: **On My iPad → Moodle** (create it once in the Files app). Files of the
 shortcut live in `Moodle/_settings/` (`token.txt`, later `courses.txt`, `manifest.txt`).
@@ -49,15 +49,16 @@ shortcut live in `Moodle/_settings/` (`token.txt`, later `courses.txt`, `manifes
 13. Copy to Clipboard *(Text)* — removes the link with the token from the clipboard
 14. Otherwise *(empty)* / End If
 15. Get File from Folder: folder *Moodle*, path `_settings/token.txt`,
-    Error If Not Found off
+    Error If Not Found off (pick the folder again: Shortcuts tends to insert *If Result*)
 16. If *File* does not have any value
 17. Show Alert: `Нужен вход в Moodle. В Safari: долгое нажатие на «Tippen Sie hier…» → «Скопировать ссылку». Потом снова запусти команду.`
 18. Open URLs:
     `https://moodle.hu-berlin.de/admin/tool/mobile/launch.php?service=moodle_mobile_app&passport=12345&urlscheme=moodledl`
 19. Stop This Shortcut
 20. End If
-21. Get Text from Input *(File)*
-22. Set Variable `Token` to *Text*
+21. Get Text from Input *(File)* — not *If Result*
+22. Set Variable `Token` to *Text* — not *Item from List*: that variable is empty on
+    runs where the token comes from the file
 23. Get Contents of URL `https://moodle.hu-berlin.de/webservice/rest/server.php`,
     Method POST, Request Body Form:
     - `wstoken` = variable *Token*
@@ -71,7 +72,7 @@ shortcut live in `Moodle/_settings/` (`token.txt`, later `courses.txt`, `manifes
 **Test:** run 1 opens Safari (copy the link), run 2 shows the course list and creates
 `Moodle/_settings/token.txt`, run 3 shows the list without Safari.
 
-## v0.1b: menu and course choice (DRAFT, not tested on iPad yet)
+## v0.1b: menu and course choice (tested on iPad, 09.12.2026)
 
 Builds on v0.1a. Steps 1–23 stay. Steps 24–26 (the course list check) are replaced.
 Texts shown to the user are in English, for fellow students.
@@ -87,13 +88,14 @@ Texts shown to the user are in English, for fellow students.
 31. &nbsp;&nbsp;Text: *Updated Text* ` (#` *Dictionary Value* `)` → e.g. `Statistik (#12345)`
 32. End Repeat
 33. Choose from List *Repeat Results*, **Select Multiple** on, prompt `Which courses?`
-34. Match Text `\(#(\d+)\)` in *Chosen Item*
+34. Match Text `\(#(\d+)\)` in *Selected Item* (the output of Choose from List)
 35. Get Group from Matched Text, **Group At Index** `1`
 36. Combine Text *Matched Groups* with **New Lines**
 37. Set Name of *Combined Text* to `courses.txt`
 38. Save File, Ask Where to Save off, folder *Moodle*, Subpath `_settings/courses.txt`,
     Overwrite on
-39. Count *Matched Groups*
+39. Count **Items** in *Matches* (output of step 34; check that no variable ended up
+    in the "Items" field)
 40. Show Alert `Saved. Courses: ` *Count* `. Run again and choose Download.`
 41. **Case Download:** Show Alert `Coming in v0.2` (placeholder)
 42. End Menu
