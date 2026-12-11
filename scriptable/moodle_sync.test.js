@@ -127,7 +127,7 @@ function fakeEnv({ token = FAKE_TOKEN, courses = "5\n", sections = SECTIONS, exp
       async postForm(url, body) {
         const fields = Object.fromEntries(new URLSearchParams(body));
         env.posts.push(fields.wsfunction);
-        if (url !== m.REST_URL || url.includes(FAKE_TOKEN) || fields.wstoken !== FAKE_TOKEN) {
+        if (url !== (env.expectedRest ?? m.REST_URL) || url.includes(FAKE_TOKEN) || fields.wstoken !== FAKE_TOKEN) {
           env.violations.push("API call without token in the POST body");
         }
         if (expired) return { status: 200, text: JSON.stringify({ exception: "x", errorcode: "invalidtoken" }) };
@@ -451,4 +451,40 @@ test("sync downloads files linked in a section text; Links.html gets the other l
   const second = await m.sync(env);
   assert.equal(env.gets.length, 0);
   assert.equal(second.courses[0].skipped, 2);
+});
+
+// --- any Moodle, not only HU (site address in _settings/site.txt) -------------
+
+test("normalizeSite accepts https addresses and rejects anything else", () => {
+  assert.equal(m.normalizeSite(" https://lehre.charite.de/ \n"), "https://lehre.charite.de");
+  assert.equal(m.normalizeSite("https://uni.example/moodle"), "https://uni.example/moodle");
+  assert.throws(() => m.normalizeSite("lehre.charite.de"), m.UserError);
+  assert.throws(() => m.normalizeSite("http://insecure.example"), m.UserError);
+});
+
+test("without site.txt the script uses HU Berlin", async () => {
+  const env = fakeEnv();
+  await m.sync(env);
+  assert.deepEqual(env.violations, []);
+});
+
+test("with site.txt API calls and linked files use that Moodle", async () => {
+  const site = "https://lehre.charite.example";
+  const sections = [{ section: 1, name: "Material", summary:
+    `<a href="${site}/pluginfile.php/1/course/section/2/Skript.pdf?time=1789463590000">Skript</a>
+     <a href="${m.DEFAULT_SITE}/pluginfile.php/1/course/section/2/Other.pdf">other Moodle</a>`, modules: [] }];
+  const env = fakeEnv({ sections });
+  env.store.set(m.SITE_FILE, site + "/\n");
+  env.expectedRest = `${site}/webservice/rest/server.php`;
+  const result = await m.sync(env);
+  assert.deepEqual(env.violations, []);
+  assert.deepEqual(env.gets.map((u) => u.split("?")[0]), [`${site}/webservice/pluginfile.php/1/course/section/2/Skript.pdf`]);
+  assert.match(m.summaryText(result), /1 new.*1 links in Links.html/);
+});
+
+test("a broken site.txt gives a friendly error", async () => {
+  const env = fakeEnv();
+  env.store.set(m.SITE_FILE, "moodle.example");
+  await assert.rejects(m.sync(env), /must look like https:\/\//);
+  assert.ok(!env.store.has(m.LOCK_FILE));
 });

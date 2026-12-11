@@ -30,6 +30,8 @@ A shortcut plus a script for the free app [Scriptable](https://scriptable.app):
   `Links.html` per course. A text manifest makes re-runs download only new or
   changed files; deleted files stay deleted.
 - Everything runs on the iPad; nothing is uploaded anywhere.
+- Works with any Moodle that allows the official Moodle app: the shortcut asks for the
+  address when you add it (default: HU Berlin). The Python version is HU-only for now.
 
 Setup: Files → create `On My iPad/Moodle`; Scriptable → Settings → File Bookmarks →
 add that folder as `Moodle`; save `MoodleSync.js` into the Scriptable folder; then add

@@ -20,14 +20,20 @@
 // POST body; file downloads (webservice/pluginfile.php) need it as a URL parameter, so
 // error texts are masked before they are shown.
 //
+// Works with any Moodle that allows the Moodle app: the shortcut writes the site address to
+// Moodle/_settings/site.txt (default when missing: HU Berlin).
+//
 // Setup in Scriptable: Settings -> File Bookmarks -> + -> Pick Folder -> On My iPad/Moodle,
 // name it "Moodle". In the shortcut: Run Script "Moodle Sync" with "Run In App" on.
 //
 // The file also runs under Node.js for the tests (scriptable/moodle_sync.test.js):
 // everything that touches files or the network goes through an `env` object.
 
-const MOODLE_URL = "https://moodle.hu-berlin.de";
-const REST_URL = MOODLE_URL + "/webservice/rest/server.php";
+const DEFAULT_SITE = "https://moodle.hu-berlin.de";
+const MOODLE_URL = DEFAULT_SITE; // kept for the tests
+const restUrl = (site) => site + "/webservice/rest/server.php";
+const REST_URL = restUrl(DEFAULT_SITE);
+const SITE_FILE = "_settings/site.txt";
 const BOOKMARK = "Moodle";
 const TOKEN_FILE = "_settings/token.txt";
 const COURSES_FILE = "_settings/courses.txt";
@@ -53,6 +59,15 @@ const DOCUMENT_EXTENSIONS = new Set([
 const SECRET_PARAMS = new Set(["token", "wstoken"]);
 // Forbidden on Windows/iPad, plus control characters
 const INVALID_CHARS = /[\\/:*?"<>|\x00-\x1f]/g;
+
+/** 'https://moodle.example.org' from what the user typed (trailing slashes removed). */
+function normalizeSite(text) {
+  const site = String(text ?? "").trim().replace(/\/+$/, "");
+  if (!/^https:\/\/[^\s/]+(\/[^\s]*)?$/i.test(site)) {
+    throw new UserError(`The Moodle address in ${SITE_FILE} must look like https://moodle.example.org`);
+  }
+  return site;
+}
 
 /** A problem the user can fix; its message is shown as it is. */
 class UserError extends Error {}
@@ -258,8 +273,8 @@ function extractLinks(html) {
  * parameter (milliseconds) changes when the teacher replaces the file, so it serves as
  * timemodified; without it the file is downloaded once and then kept.
  */
-function embeddedFileItem(href) {
-  if (!href.startsWith(MOODLE_URL + "/") || !href.includes("/pluginfile.php/")) return null;
+function embeddedFileItem(href, site = DEFAULT_SITE) {
+  if (!href.startsWith(site + "/") || !href.includes("/pluginfile.php/")) return null;
   let url = withoutSecrets(href);
   if (!url.includes("/webservice/pluginfile.php/")) {
     url = url.replace("/pluginfile.php/", "/webservice/pluginfile.php/");
@@ -280,7 +295,7 @@ function embeddedFileItem(href) {
  * Moodle files go into the section folder (documents only, same `used` set as the rest);
  * every other link is collected for Links.html. Each URL is handled once per course.
  */
-function planEmbedded(sections, { docsOnly = true, filtered = new Map(), used = new Set() } = {}) {
+function planEmbedded(sections, { docsOnly = true, filtered = new Map(), used = new Set(), site = DEFAULT_SITE } = {}) {
   const downloads = [];
   const external = new Map();
   const seen = new Set();
@@ -291,7 +306,7 @@ function planEmbedded(sections, { docsOnly = true, filtered = new Map(), used = 
     for (const { href, text } of texts.flatMap(extractLinks)) {
       if (seen.has(href)) continue;
       seen.add(href);
-      const item = embeddedFileItem(href);
+      const item = embeddedFileItem(href, site);
       if (!item) {
         const key = section.section ?? 0;
         external.set(key, [...(external.get(key) ?? []), [text, href]]);
@@ -444,11 +459,11 @@ async function callApi(env, token, wsfunction, params = {}) {
   const fields = { wstoken: token, wsfunction, moodlewsrestformat: "json", ...params };
   let response;
   try {
-    response = await env.http.postForm(REST_URL, formBody(fields));
+    response = await env.http.postForm(restUrl(env.site ?? DEFAULT_SITE), formBody(fields));
   } catch (error) {
     await env.sleep(RETRY_DELAY_MS); // one retry: Wi-Fi hiccup, slow server
     try {
-      response = await env.http.postForm(REST_URL, formBody(fields));
+      response = await env.http.postForm(restUrl(env.site ?? DEFAULT_SITE), formBody(fields));
     } catch (again) {
       throw new UserError(`Could not reach Moodle (${wsfunction}). Check your internet connection.`);
     }
@@ -537,8 +552,10 @@ async function loadAssignments(env, token, courseId) {
   }
 }
 
-async function syncLocked(env, { docsOnly = true, saveHtml = SAVE_HTML } = {}) {
-  const { files } = env;
+async function syncLocked(baseEnv, { docsOnly = true, saveHtml = SAVE_HTML } = {}) {
+  const { files } = baseEnv;
+  const site = files.exists(SITE_FILE) ? normalizeSite(files.readString(SITE_FILE)) : DEFAULT_SITE;
+  const env = { ...baseEnv, site };
   const token = files.exists(TOKEN_FILE) ? files.readString(TOKEN_FILE).trim() : "";
   if (!token) throw new UserError("No Moodle login yet. Run the Moodle Sync shortcut first.");
   const ids = files.exists(COURSES_FILE) ? parseCourseIds(files.readString(COURSES_FILE)) : [];
@@ -578,7 +595,7 @@ async function syncLocked(env, { docsOnly = true, saveHtml = SAVE_HTML } = {}) {
       const { downloads, descriptions } = planAssignments(assignments, sections,
         { docsOnly, filtered: result.filtered, used });
       planned.push(...downloads);
-      const embedded = planEmbedded(sections, { docsOnly, filtered: result.filtered, used });
+      const embedded = planEmbedded(sections, { docsOnly, filtered: result.filtered, used, site });
       planned.push(...embedded.downloads);
       for (const { item, path } of planned) {
         const line = manifestLine(item);
@@ -708,6 +725,6 @@ if (typeof FileManager !== "undefined" && typeof Request !== "undefined") {
     countOtherModules, describeCounts, mergedManifest, LOCK_FILE, planAssignments, buildLinksPage,
     writeTextIfChanged, SAVE_HTML, extractLinks, embeddedFileItem, planEmbedded, MOODLE_URL,
     downloadUrl, maskToken, formBody, summaryText, callApi, sync, UserError, TokenExpiredError,
-    TOKEN_FILE, COURSES_FILE, MANIFEST_FILE, REST_URL,
+    TOKEN_FILE, COURSES_FILE, MANIFEST_FILE, REST_URL, SITE_FILE, DEFAULT_SITE, normalizeSite,
   };
 }

@@ -151,3 +151,20 @@ add an **import question** for the folder of every action that saves or reads a 
 Moodle". Then Share → Copy iCloud Link. The token is not part of the shortcut (it lives
 in `_settings/token.txt`), so the link is safe to share. Remove test shortcuts
 (Moodle Test, Save Test) from what you share.
+
+## v0.3: any Moodle, not only HU (11.12.2026)
+
+The script reads the site from `_settings/site.txt` (default: HU Berlin). The shortcut
+writes that file and uses the same address for login and course list:
+
+1. At the very top (before Get Clipboard): **Text** `https://moodle.hu-berlin.de`
+2. **Set Variable** `Site`
+3. **Set Name** of *Text* to `site.txt` → **Save File**: folder *Moodle*, Subpath
+   `_settings/site.txt`, Ask Where to Save off, Overwrite on
+4. **Open URLs**: replace the address by *Site* + `/admin/tool/mobile/launch.php?service=moodle_mobile_app&passport=12345&urlscheme=moodledl`
+5. **Get Contents of URL** (course list): replace the address by *Site* + `/webservice/rest/server.php`
+6. Shortcut ⓘ → Setup → import question on the Text of step 1: "Moodle address of your
+   university (e.g. https://moodle.hu-berlin.de)" — plus the folder questions above.
+
+Works only where the university allows the official Moodle app (same access). Quick
+check for a new university: if the Moodle app can log in there, this tool can too.
