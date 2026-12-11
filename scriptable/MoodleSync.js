@@ -5,7 +5,9 @@
 // The shortcut does the login (it writes Moodle/_settings/token.txt) and the course
 // choice (Moodle/_settings/courses.txt, one course id per line); its "Download" button
 // runs this script. The logic mirrors the Python version (downloader.py):
-// - only 'resource' and 'folder' files (pages, assignments and links come later);
+// - 'resource' and 'folder' files and assignment attachments; all links of a course
+//   ('url' modules) in one Links.html; Moodle pages and assignment descriptions as .html
+//   only with SAVE_HTML = true (off by default, like on the PC);
 // - documents only (DOCUMENT_EXTENSIONS); other files are counted, not downloaded;
 // - manifest Moodle/_settings/manifest.txt, one "timemodified fileurl" line per file:
 //   a listed file is not downloaded again, even after it was deleted (GoodNotes import).
@@ -32,6 +34,11 @@ const LOCK_MAX_AGE_MS = 15 * 60 * 1000;
 const MANIFEST_HEADER =
   "# moodle-ipad-downloader: files downloaded before, one 'timemodified fileurl' per line";
 const MAX_NAME_LENGTH = 80; // like Python: keeps paths short
+// Also save Moodle pages (<page>.html) and assignment descriptions? Change to true if you want them.
+const SAVE_HTML = false;
+const LINKS_FILE = "Links.html";
+const DESCRIPTION_FILE = "description.html";
+const BOM = "\uFEFF"; // without it Safari/Files may show umlauts in .html as garbage
 const RETRY_DELAY_MS = 2500;
 const MODULES_WITH_FILES = new Set(["resource", "folder"]);
 // "Documents only": a list of allowed types, so the download size stays predictable
@@ -152,17 +159,41 @@ function parseCourseIds(text) {
   return String(text ?? "").split(/\r?\n/).map((l) => l.trim()).filter((l) => /^\d+$/.test(l)).map(Number);
 }
 
+/** Keep the file, or count it in `filtered` when docsOnly and it is not a document. */
+function keepFile(filename, docsOnly, filtered) {
+  if (!docsOnly || isDocument(filename)) return true;
+  const type = fileType(filename);
+  filtered.set(type, (filtered.get(type) ?? 0) + 1);
+  return false;
+}
+
+/** A Moodle page: index.html -> '<name>.html', its other files -> '<name>_files/...'. */
+function planPage(module, sectionDir, used) {
+  const items = (module.contents ?? []).filter((item) => item.type === "file");
+  if (!items.length) return [];
+  const htmlPath = uniquePath(`${sectionDir}/${sanitizeName((module.name ?? "") + ".html")}`, used);
+  const filesDir = htmlPath.slice(0, -".html".length) + "_files";
+  return items.map((item) => {
+    if (item.filename === "index.html" && (item.filepath ?? "/") === "/") return { item, path: htmlPath };
+    return { item, path: uniquePath(`${withSubfolders(filesDir, item.filepath)}/${sanitizeName(item.filename)}`, used) };
+  });
+}
+
 /**
- * Every file to download as {item, path} (path relative to the course folder).
- * Only resource and folder modules for now. With docsOnly, other files are counted per
- * extension in `filtered` (a Map); their path is reserved anyway, so names stay stable.
+ * Every file to download as {item, path} (path relative to the course folder):
+ * resource and folder files, and pages when saveHtml. With docsOnly, other files of
+ * resources/folders are counted per extension in `filtered` (a Map); their path is
+ * reserved anyway, so names stay stable. Pass the same `used` set to planAssignments.
  */
-function planDownloads(sections, { docsOnly = true, filtered = new Map() } = {}) {
+function planDownloads(sections, { docsOnly = true, filtered = new Map(), saveHtml = false, used = new Set() } = {}) {
   const planned = [];
-  const used = new Set();
   for (const section of sections) {
     const sectionDir = sectionFolderName(section);
     for (const module of section.modules ?? []) {
+      if (module.modname === "page") {
+        if (saveHtml) planned.push(...planPage(module, sectionDir, used));
+        continue;
+      }
       if (!MODULES_WITH_FILES.has(module.modname)) continue;
       for (const item of module.contents ?? []) {
         if (item.type !== "file") continue;
@@ -171,24 +202,98 @@ function planDownloads(sections, { docsOnly = true, filtered = new Map() } = {})
           folder = withSubfolders(`${sectionDir}/${sanitizeName(module.name)}`, item.filepath);
         }
         const path = uniquePath(`${folder}/${sanitizeName(item.filename)}`, used);
-        if (docsOnly && !isDocument(item.filename)) {
-          const type = fileType(item.filename);
-          filtered.set(type, (filtered.get(type) ?? 0) + 1);
-          continue;
-        }
-        planned.push({ item, path });
+        if (keepFile(item.filename, docsOnly, filtered)) planned.push({ item, path });
       }
     }
   }
   return planned;
 }
 
-/** Module types without downloadable files in this version, e.g. Map {url: 11, page: 2}. */
-function countOtherModules(sections) {
+/**
+ * Assignments with attachments -> {downloads: [{item, path}], descriptions: [{path, html}]}.
+ * The section comes from cmid (the assignment's module id in the course contents);
+ * assignments without attachments, or not in the contents (hidden), are skipped.
+ */
+function planAssignments(assignments, sections, { docsOnly = true, filtered = new Map(), used = new Set() } = {}) {
+  const sectionOfCmid = new Map();
+  for (const section of sections) {
+    for (const module of section.modules ?? []) sectionOfCmid.set(module.id, section);
+  }
+  const downloads = [];
+  const descriptions = [];
+  for (const assignment of assignments) {
+    const attachments = assignment.introattachments ?? [];
+    const section = sectionOfCmid.get(assignment.cmid);
+    if (!attachments.length || !section) continue;
+    const folder = uniquePath(`${sectionFolderName(section)}/${sanitizeName(unescapeHtml(assignment.name))}`, used);
+    descriptions.push({ path: uniquePath(`${folder}/${DESCRIPTION_FILE}`, used), html: assignment.intro ?? "" });
+    for (const item of attachments) {
+      const path = uniquePath(`${withSubfolders(folder, item.filepath)}/${sanitizeName(item.filename)}`, used);
+      if (keepFile(item.filename, docsOnly, filtered)) downloads.push({ item, path });
+    }
+  }
+  return { downloads, descriptions };
+}
+
+const escapeHtml = (text) => String(text)
+  .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#x27;");
+
+/** {html, count}: a page with the course's links ('url' modules) by section, or null. Same page as Python. */
+function buildLinksPage(courseName, sections) {
+  let body = "";
+  let count = 0;
+  for (const section of sections) {
+    const links = [];
+    for (const module of section.modules ?? []) {
+      if (module.modname !== "url") continue;
+      for (const item of module.contents ?? []) {
+        if (item.type === "url" && item.fileurl) links.push([module.name || item.filename || item.fileurl, item.fileurl]);
+      }
+    }
+    if (!links.length) continue;
+    const heading = section.name || `Section ${section.section ?? 0}`;
+    body += `<h2>${escapeHtml(heading)}</h2>\n<ul>\n`;
+    for (const [name, url] of links) {
+      body += `<li><a href="${escapeHtml(withoutSecrets(url))}">${escapeHtml(name)}</a></li>\n`;
+    }
+    body += "</ul>\n";
+    count += links.length;
+  }
+  if (!count) return null;
+  const title = escapeHtml(courseName);
+  const html = `<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Links: ${title}</title>
+<style>
+body { font-family: -apple-system, system-ui, sans-serif; max-width: 42em;
+       margin: 2em auto; padding: 0 1em; line-height: 1.5; }
+h2 { font-size: 1.1em; margin-top: 1.6em; }
+a { word-break: break-word; }
+footer { margin-top: 2em; color: #777; font-size: 0.85em; }
+</style>
+</head>
+<body>
+<h1>${title}</h1>
+${body}<footer>All links of this Moodle course, collected by moodle-ipad-downloader.</footer>
+</body>
+</html>
+`;
+  return { html, count };
+}
+
+// Handled elsewhere (links, assignments) or never containing files (labels)
+const HANDLED_MODULES = new Set(["label", "url", "assign"]);
+
+/** Module types not saved in this run, e.g. Map {forum: 1, page: 2}; pages count only without saveHtml. */
+function countOtherModules(sections, saveHtml = false) {
   const counts = new Map();
   for (const section of sections) {
     for (const module of section.modules ?? []) {
-      if (MODULES_WITH_FILES.has(module.modname) || module.modname === "label") continue;
+      if (MODULES_WITH_FILES.has(module.modname) || HANDLED_MODULES.has(module.modname)) continue;
+      if (saveHtml && module.modname === "page") continue;
       counts.set(module.modname, (counts.get(module.modname) ?? 0) + 1);
     }
   }
@@ -242,11 +347,15 @@ function summaryText(result) {
     if (c.error) {
       lines.push(`${c.name}: ${c.error}`);
     } else if (c.new + c.updated + c.skipped + c.errors === 0) {
-      const other = c.otherModules?.size ? ` (only: ${describeCounts(c.otherModules)})` : "";
-      lines.push(`${c.name}: no files${other}`);
+      if (c.links) {
+        lines.push(`${c.name}: no files, ${c.links} links in ${LINKS_FILE}`);
+      } else {
+        const other = c.otherModules?.size ? ` (only: ${describeCounts(c.otherModules)})` : "";
+        lines.push(`${c.name}: no files${other}`);
+      }
     } else {
       lines.push(`${c.name}: ${c.new} new, ${c.updated} updated, ${c.skipped} skipped` +
-        (c.errors ? `, ${c.errors} failed` : ""));
+        (c.errors ? `, ${c.errors} failed` : "") + (c.links ? `; ${c.links} links in ${LINKS_FILE}` : ""));
     }
   }
   if (result.filtered.size) {
@@ -336,7 +445,28 @@ async function sync(env, options = {}) {
   }
 }
 
-async function syncLocked(env, { docsOnly = true } = {}) {
+/** Write text (with BOM) only if it changed; return 'new', 'updated' or 'skipped'. */
+function writeTextIfChanged(files, path, text) {
+  const existed = files.exists(path);
+  if (existed && files.readString(path).replace(/^\uFEFF/, "") === text) return "skipped";
+  files.writeString(path, BOM + text);
+  return existed ? "updated" : "new";
+}
+
+/** The course's assignments, or [] with a log line if Moodle refuses (expired token still stops). */
+async function loadAssignments(env, token, courseId) {
+  try {
+    const result = await callApi(env, token, "mod_assign_get_assignments", { "courseids[0]": courseId });
+    const course = (result.courses ?? []).find((c) => c.id === courseId);
+    return course?.assignments ?? [];
+  } catch (error) {
+    if (error instanceof TokenExpiredError) throw error;
+    env.log(`Could not load assignments (skipping them): ${error.message}`);
+    return [];
+  }
+}
+
+async function syncLocked(env, { docsOnly = true, saveHtml = SAVE_HTML } = {}) {
   const { files } = env;
   const token = files.exists(TOKEN_FILE) ? files.readString(TOKEN_FILE).trim() : "";
   if (!token) throw new UserError("No Moodle login yet. Run the Moodle Sync shortcut first.");
@@ -368,10 +498,16 @@ async function syncLocked(env, { docsOnly = true } = {}) {
         section.name = unescapeHtml(section.name);
         for (const module of section.modules ?? []) module.name = unescapeHtml(module.name);
       }
-      stats.otherModules = countOtherModules(sections);
-      if (stats.otherModules.size) env.log(`Not supported yet (skipped): ${describeCounts(stats.otherModules)}`);
+      stats.otherModules = countOtherModules(sections, saveHtml);
+      if (stats.otherModules.size) env.log(`Not saved (skipped): ${describeCounts(stats.otherModules)}`);
       const courseDir = sanitizeName(name);
-      for (const { item, path } of planDownloads(sections, { docsOnly, filtered: result.filtered })) {
+      const used = new Set();
+      const planned = planDownloads(sections, { docsOnly, filtered: result.filtered, saveHtml, used });
+      const assignments = await loadAssignments(env, token, id);
+      const { downloads, descriptions } = planAssignments(assignments, sections,
+        { docsOnly, filtered: result.filtered, used });
+      planned.push(...downloads);
+      for (const { item, path } of planned) {
         const line = manifestLine(item);
         if (line && known.has(line)) {
           stats.skipped += 1;
@@ -395,6 +531,18 @@ async function syncLocked(env, { docsOnly = true } = {}) {
           // after each file, so an interrupted run keeps what it downloaded
           files.writeString(MANIFEST_FILE, mergedManifest(readManifest(), known));
         }
+      }
+      for (const { path, html } of saveHtml ? descriptions : []) {
+        const status = writeTextIfChanged(files, `${courseDir}/${path}`, html);
+        stats[status] += 1;
+        if (status !== "skipped") env.log(`${status === "new" ? "New" : "Updated"}: ${path}`);
+      }
+      // Links.html: always, even without saveHtml; not counted as a downloaded file
+      const links = buildLinksPage(name, sections);
+      if (links) {
+        stats.links = links.count;
+        const status = writeTextIfChanged(files, `${courseDir}/${LINKS_FILE}`, links.html);
+        env.log(`${LINKS_FILE}: ${links.count} links (${status})`);
       }
     } catch (error) {
       if (error instanceof TokenExpiredError) throw error;
@@ -484,7 +632,8 @@ if (typeof FileManager !== "undefined" && typeof Request !== "undefined") {
   module.exports = {
     unescapeHtml, sanitizeName, sectionFolderName, uniquePath, withSubfolders, fileType, isDocument,
     withoutSecrets, manifestLine, parseManifest, parseCourseIds, planDownloads, describeTypes,
-    countOtherModules, describeCounts, mergedManifest, LOCK_FILE,
+    countOtherModules, describeCounts, mergedManifest, LOCK_FILE, planAssignments, buildLinksPage,
+    writeTextIfChanged, SAVE_HTML,
     downloadUrl, maskToken, formBody, summaryText, callApi, sync, UserError, TokenExpiredError,
     TOKEN_FILE, COURSES_FILE, MANIFEST_FILE, REST_URL,
   };

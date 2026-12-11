@@ -110,7 +110,7 @@ test("describeTypes: most common first", () => {
 
 // --- sync() against a fake Moodle ------------------------------------------------
 
-function fakeEnv({ token = FAKE_TOKEN, courses = "5\n", sections = SECTIONS, expired = false } = {}) {
+function fakeEnv({ token = FAKE_TOKEN, courses = "5\n", sections = SECTIONS, expired = false, assignments = null } = {}) {
   const store = new Map();
   if (token) store.set(m.TOKEN_FILE, token + "\n");
   if (courses !== null) store.set(m.COURSES_FILE, courses);
@@ -137,6 +137,12 @@ function fakeEnv({ token = FAKE_TOKEN, courses = "5\n", sections = SECTIONS, exp
           },
           core_course_get_contents: structuredClone(sections),
         };
+        if (assignments) {
+          if (fields.wsfunction === "mod_assign_get_assignments" && fields["courseids[0]"] !== "5") {
+            env.violations.push("assignments without courseids[0]");
+          }
+          answers.mod_assign_get_assignments = { courses: [{ id: 5, assignments }] };
+        }
         return { status: 200, text: JSON.stringify(answers[fields.wsfunction] ?? { exception: "x", errorcode: "nofunc" }) };
       },
       async getData(url) {
@@ -283,6 +289,98 @@ test("a course made of links says so instead of '0 new'", async () => {
   ] }];
   const env = fakeEnv({ sections: links });
   const result = await m.sync(env);
-  assert.equal(m.summaryText(result), "Ökonometrie & Daten: no files (only: url 2, page 1)");
-  assert.ok(env.logs.some((l) => l === "Not supported yet (skipped): url 2, page 1"));
+  assert.equal(m.summaryText(result), "Ökonometrie & Daten: no files, 2 links in Links.html");
+  assert.ok(env.logs.some((l) => l === "Not saved (skipped): page 1"));
+  assert.ok(env.store.get(`${COURSE}/Links.html`).includes("https://github.example"));
+});
+
+test("a course with neither files nor links lists what it has", async () => {
+  const only = [{ section: 0, name: "X", modules: [
+    { modname: "forum", name: "News" }, { modname: "page", name: "Info", contents: [file("index.html")] },
+  ] }];
+  const result = await m.sync(fakeEnv({ sections: only }));
+  assert.equal(m.summaryText(result), "Ökonometrie & Daten: no files (only: forum 1, page 1)");
+});
+
+// --- step 2.6: assignments, pages, Links.html --------------------------------
+
+const ASSIGN_SECTIONS = [
+  { section: 0, name: "Allgemeines", modules: [
+    { id: 10, modname: "resource", name: "Folien", contents: [file("folie1.pdf")] },
+    { id: 11, modname: "url", name: "Zoom <Vorlesung>", contents: [{ type: "url", fileurl: "https://zoom.example/j/1?pwd=a&b=c" }] },
+    { id: 12, modname: "page", name: "Infos", contents: [file("index.html"), file("bild.png")] },
+  ] },
+  { section: 3, name: "Abgaben", modules: [{ id: 7, modname: "assign", name: "Blatt 1" }] },
+];
+const ASSIGNMENTS = [
+  { cmid: 7, name: "Blatt 1", intro: "<p>bis Freitag</p>", introattachments: [file("aufgabe.pdf"), file("daten.csv")] },
+  { cmid: 8, name: "Hidden", intro: "", introattachments: [file("x.pdf")] },   // not in the contents
+  { cmid: 7, name: "Leer", intro: "", introattachments: [] },                    // no attachments
+];
+
+test("planAssignments: section from cmid, documents only, hidden and empty ones skipped", () => {
+  const filtered = new Map();
+  const { downloads, descriptions } = m.planAssignments(ASSIGNMENTS, ASSIGN_SECTIONS, { filtered });
+  assert.deepEqual(downloads.map((d) => d.path), ["03 Abgaben/Blatt 1/aufgabe.pdf"]);
+  assert.deepEqual(descriptions.map((d) => d.path), ["03 Abgaben/Blatt 1/description.html"]);
+  assert.deepEqual([...filtered], [["csv", 1]]);
+});
+
+test("planDownloads with saveHtml: page as <name>.html plus <name>_files", () => {
+  const paths = m.planDownloads(ASSIGN_SECTIONS, { saveHtml: true }).map((p) => p.path);
+  assert.deepEqual(paths, ["00 Allgemeines/folie1.pdf", "00 Allgemeines/Infos.html", "00 Allgemeines/Infos_files/bild.png"]);
+  assert.deepEqual(m.planDownloads(ASSIGN_SECTIONS).map((p) => p.path), ["00 Allgemeines/folie1.pdf"]);
+});
+
+test("buildLinksPage: same page as Python, escaped, token removed", () => {
+  const { html, count } = m.buildLinksPage("Mikro & Makro", [
+    ...ASSIGN_SECTIONS,
+    { section: 4, name: "", modules: [{ modname: "url", name: "Moodle", contents: [
+      { type: "url", fileurl: `https://moodle.example/x.php?id=5&token=${FAKE_TOKEN}` }] }] },
+  ]);
+  assert.equal(count, 2);
+  assert.ok(html.includes("<title>Links: Mikro &amp; Makro</title>"));
+  assert.ok(html.includes('<a href="https://zoom.example/j/1?pwd=a&amp;b=c">Zoom &lt;Vorlesung&gt;</a>'));
+  assert.ok(html.includes("<h2>Section 4</h2>"));
+  assert.ok(!html.includes(FAKE_TOKEN) && html.includes("x.php?id=5"));
+  assert.equal(m.buildLinksPage("Kurs", [{ section: 0, name: "A", modules: [] }]), null);
+});
+
+test("sync: assignment attachments downloaded, Links.html written once with BOM", async () => {
+  const env = fakeEnv({ sections: ASSIGN_SECTIONS, assignments: ASSIGNMENTS });
+  const result = await m.sync(env);
+  assert.deepEqual(env.violations, []);
+  assert.equal(env.store.get(`${COURSE}/03 Abgaben/Blatt 1/aufgabe.pdf`), "data of aufgabe.pdf");
+  assert.ok(!env.store.has(`${COURSE}/03 Abgaben/Blatt 1/description.html`)); // SAVE_HTML is off
+  assert.ok(!env.store.has(`${COURSE}/00 Allgemeines/Infos.html`));
+  const links = env.store.get(`${COURSE}/Links.html`);
+  assert.ok(links.startsWith("﻿<!DOCTYPE html>"));
+  assert.equal(result.courses[0].new, 2);
+  assert.match(m.summaryText(result), /2 new, 0 updated, 0 skipped; 1 links in Links.html/);
+  assert.match(m.summaryText(result), /csv 1/);
+
+  env.logs.length = 0;
+  await m.sync(env);
+  assert.ok(env.logs.includes("Links.html: 1 links (skipped)"));
+});
+
+test("sync with saveHtml: pages and descriptions are saved, descriptions only when changed", async () => {
+  const env = fakeEnv({ sections: ASSIGN_SECTIONS, assignments: ASSIGNMENTS });
+  const first = await m.sync(env, { saveHtml: true });
+  assert.equal(env.store.get(`${COURSE}/03 Abgaben/Blatt 1/description.html`), "﻿<p>bis Freitag</p>");
+  assert.equal(env.store.get(`${COURSE}/00 Allgemeines/Infos.html`), "data of index.html");
+  assert.equal(first.courses[0].new, 5); // folie1, Infos.html, bild.png, aufgabe.pdf, description
+  const second = await m.sync(env, { saveHtml: true });
+  assert.equal(second.courses[0].skipped, 5);
+});
+
+test("SAVE_HTML is off by default, like on the PC", () => {
+  assert.equal(m.SAVE_HTML, false);
+});
+
+test("an assignment error does not stop the course", async () => {
+  const env = fakeEnv({ sections: ASSIGN_SECTIONS }); // no assignments answer -> Moodle error
+  const result = await m.sync(env);
+  assert.equal(result.courses[0].new, 1);
+  assert.ok(env.logs.some((l) => l.startsWith("Could not load assignments")));
 });
