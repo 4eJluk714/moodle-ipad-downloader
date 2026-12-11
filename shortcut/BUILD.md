@@ -141,3 +141,13 @@ into the section folder, writes all other links of a course into `<Course>/Links
 assignment descriptions only with `SAVE_HTML = true` at the top of the script, documents only, skips files listed in
 `_settings/manifest.txt` (same format as Python) and shows a summary alert. An expired
 token is deleted, so the next shortcut run starts the login again.
+
+## Sharing the shortcut (beta)
+
+The folder chosen in the shortcut's file actions belongs to this iPad and does not
+travel with a shared shortcut. Before sharing: shortcut → ⓘ (details) → **Setup** →
+add an **import question** for the folder of every action that saves or reads a file
+(Save `token.txt`, Get File `token.txt`, Save `courses.txt`), e.g. "Choose On My iPad →
+Moodle". Then Share → Copy iCloud Link. The token is not part of the shortcut (it lives
+in `_settings/token.txt`), so the link is safe to share. Remove test shortcuts
+(Moodle Test, Save Test) from what you share.

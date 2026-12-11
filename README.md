@@ -1,7 +1,8 @@
 # Moodle → iPad Downloader
 
-Download all materials of your Moodle courses into one folder, organised as
-**Course → Section → Folder → file** — ready to copy into the iPad Files app.
+Download all materials of your Moodle courses, organised as
+**Course → Section → Folder → file** — directly on the iPad (Files app) or with a
+Python script on a computer.
 
 ## Why
 
@@ -11,9 +12,31 @@ Download all materials of your Moodle courses into one folder, organised as
   alternative is clicking every file by hand.
 
 This tool uses only the official **Moodle Web Services REST API** (the same one the
-Moodle mobile app uses). No HTML scraping, no browser automation.
+Moodle mobile app uses). Moodle web pages are never opened or scraped; only links
+inside text the API returns (section summaries, labels) are read.
 
-Current stage: a desktop Python script (stage 1). Tested with Moodle 4.5 at HU Berlin.
+Tested with Moodle 4.5 at HU Berlin.
+
+## On the iPad (beta)
+
+A shortcut plus a script for the free app [Scriptable](https://scriptable.app):
+
+- The **shortcut** (built from [`shortcut/BUILD.md`](shortcut/BUILD.md), shared as an
+  iCloud link) logs in via the HU login page in Safari, stores the Moodle token in
+  `On My iPad/Moodle/_settings/token.txt` and lets you choose your courses.
+- Its **Download** button runs [`scriptable/MoodleSync.js`](scriptable/MoodleSync.js):
+  files, folders, assignment attachments and PDFs linked in section texts go into
+  `On My iPad/Moodle/<Course>/<NN Section>/…`, documents only, all other links into
+  `Links.html` per course. A text manifest makes re-runs download only new or
+  changed files; deleted files stay deleted.
+- Everything runs on the iPad; nothing is uploaded anywhere.
+
+Setup: Files → create `On My iPad/Moodle`; Scriptable → Settings → File Bookmarks →
+add that folder as `Moodle`; save `MoodleSync.js` into the Scriptable folder; then add
+the shortcut and pick the same folder when asked. Details and troubleshooting:
+[`shortcut/BUILD.md`](shortcut/BUILD.md).
+
+## On a computer (Python)
 
 ## Get a token
 
