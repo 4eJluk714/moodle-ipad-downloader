@@ -26,6 +26,9 @@ const BOOKMARK = "Moodle";
 const TOKEN_FILE = "_settings/token.txt";
 const COURSES_FILE = "_settings/courses.txt";
 const MANIFEST_FILE = "_settings/manifest.txt";
+// Exists while a sync runs; an older one is left over from a crash and is ignored
+const LOCK_FILE = "_settings/sync.lock";
+const LOCK_MAX_AGE_MS = 15 * 60 * 1000;
 const MANIFEST_HEADER =
   "# moodle-ipad-downloader: files downloaded before, one 'timemodified fileurl' per line";
 const MAX_NAME_LENGTH = 80; // like Python: keeps paths short
@@ -180,6 +183,32 @@ function planDownloads(sections, { docsOnly = true, filtered = new Map() } = {})
   return planned;
 }
 
+/** Module types without downloadable files in this version, e.g. Map {url: 11, page: 2}. */
+function countOtherModules(sections) {
+  const counts = new Map();
+  for (const section of sections) {
+    for (const module of section.modules ?? []) {
+      if (MODULES_WITH_FILES.has(module.modname) || module.modname === "label") continue;
+      counts.set(module.modname, (counts.get(module.modname) ?? 0) + 1);
+    }
+  }
+  return counts;
+}
+
+/** 'url 11, page 2', most common first. */
+function describeCounts(counts) {
+  return [...counts.entries()].sort((a, b) => b[1] - a[1]).map(([k, n]) => `${k} ${n}`).join(", ");
+}
+
+/** Merge the manifest file on disk with `known` and return the text to write.
+ * Re-reading first means two runs at the same time cannot remove each other's lines. */
+function mergedManifest(textOnDisk, known) {
+  const text = textOnDisk || MANIFEST_HEADER + "\n";
+  const onDisk = parseManifest(text);
+  const missing = [...known].filter((line) => !onDisk.has(line));
+  return (text.endsWith("\n") ? text : text + "\n") + missing.map((l) => l + "\n").join("");
+}
+
 /** '12 (dta 8, csv 3, no extension 1)', most common first. */
 function describeTypes(filtered) {
   const entries = [...filtered.entries()].sort((a, b) => b[1] - a[1]);
@@ -212,6 +241,9 @@ function summaryText(result) {
   for (const c of result.courses) {
     if (c.error) {
       lines.push(`${c.name}: ${c.error}`);
+    } else if (c.new + c.updated + c.skipped + c.errors === 0) {
+      const other = c.otherModules?.size ? ` (only: ${describeCounts(c.otherModules)})` : "";
+      lines.push(`${c.name}: no files${other}`);
     } else {
       lines.push(`${c.name}: ${c.new} new, ${c.updated} updated, ${c.skipped} skipped` +
         (c.errors ? `, ${c.errors} failed` : ""));
@@ -285,8 +317,26 @@ async function downloadFile(env, token, item, dest) {
   env.files.writeData(dest, response.data);
 }
 
-/** Download new files of the chosen courses; return {courses: [...], filtered: Map}. */
-async function sync(env, { docsOnly = true } = {}) {
+/** Download new files of the chosen courses; return {courses: [...], filtered: Map}.
+ * Only one sync at a time: a second one stops with a message (see LOCK_FILE). */
+async function sync(env, options = {}) {
+  const { files } = env;
+  const now = env.now ? env.now() : Date.now();
+  if (files.exists(LOCK_FILE)) {
+    const started = Number(files.readString(LOCK_FILE)) || 0;
+    if (now - started < LOCK_MAX_AGE_MS) {
+      throw new UserError("A sync is already running. Wait until it shows its summary.");
+    }
+  }
+  files.writeString(LOCK_FILE, String(now));
+  try {
+    return await syncLocked(env, options);
+  } finally {
+    files.remove(LOCK_FILE);
+  }
+}
+
+async function syncLocked(env, { docsOnly = true } = {}) {
   const { files } = env;
   const token = files.exists(TOKEN_FILE) ? files.readString(TOKEN_FILE).trim() : "";
   if (!token) throw new UserError("No Moodle login yet. Run the Moodle Sync shortcut first.");
@@ -298,8 +348,8 @@ async function sync(env, { docsOnly = true } = {}) {
     { classification: "allincludinghidden", limit: 0 });
   const byId = new Map((all.courses ?? []).map((c) => [c.id, c]));
 
-  let manifestText = files.exists(MANIFEST_FILE) ? files.readString(MANIFEST_FILE) : MANIFEST_HEADER + "\n";
-  const known = parseManifest(manifestText);
+  const readManifest = () => (files.exists(MANIFEST_FILE) ? files.readString(MANIFEST_FILE) : "");
+  const known = parseManifest(readManifest());
   const result = { courses: [], filtered: new Map() };
 
   for (const id of ids) {
@@ -318,6 +368,8 @@ async function sync(env, { docsOnly = true } = {}) {
         section.name = unescapeHtml(section.name);
         for (const module of section.modules ?? []) module.name = unescapeHtml(module.name);
       }
+      stats.otherModules = countOtherModules(sections);
+      if (stats.otherModules.size) env.log(`Not supported yet (skipped): ${describeCounts(stats.otherModules)}`);
       const courseDir = sanitizeName(name);
       for (const { item, path } of planDownloads(sections, { docsOnly, filtered: result.filtered })) {
         const line = manifestLine(item);
@@ -340,8 +392,8 @@ async function sync(env, { docsOnly = true } = {}) {
         env.log(`${existed ? "Updated" : "New"}: ${path}`);
         if (line) {
           known.add(line);
-          manifestText += line + "\n";
-          files.writeString(MANIFEST_FILE, manifestText); // after each file: survives an interruption
+          // after each file, so an interrupted run keeps what it downloaded
+          files.writeString(MANIFEST_FILE, mergedManifest(readManifest(), known));
         }
       }
     } catch (error) {
@@ -432,6 +484,7 @@ if (typeof FileManager !== "undefined" && typeof Request !== "undefined") {
   module.exports = {
     unescapeHtml, sanitizeName, sectionFolderName, uniquePath, withSubfolders, fileType, isDocument,
     withoutSecrets, manifestLine, parseManifest, parseCourseIds, planDownloads, describeTypes,
+    countOtherModules, describeCounts, mergedManifest, LOCK_FILE,
     downloadUrl, maskToken, formBody, summaryText, callApi, sync, UserError, TokenExpiredError,
     TOKEN_FILE, COURSES_FILE, MANIFEST_FILE, REST_URL,
   };

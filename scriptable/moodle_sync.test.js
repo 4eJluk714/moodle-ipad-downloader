@@ -231,3 +231,58 @@ test("friendly errors: no login, no courses, expired token, unknown course", asy
   assert.equal(result.courses[0].error, "you are no longer enrolled");
   assert.equal(result.courses[1].new, 3);
 });
+
+// --- one sync at a time, merged manifest, unsupported modules ------------------
+
+test("a second sync while one is running stops with a message; the lock is removed afterwards", async () => {
+  const env = fakeEnv();
+  env.now = () => 1_000_000;
+  env.store.set(m.LOCK_FILE, String(1_000_000 - 60_000)); // started a minute ago
+  await assert.rejects(m.sync(env), /already running/);
+  assert.equal(env.gets.length, 0);
+
+  env.store.set(m.LOCK_FILE, String(1_000_000 - 60 * 60_000)); // an hour ago: left over from a crash
+  await m.sync(env);
+  assert.equal(env.gets.length, 3);
+  assert.ok(!env.store.has(m.LOCK_FILE));
+});
+
+test("the lock is removed even when the sync fails", async () => {
+  const env = fakeEnv({ expired: true });
+  await assert.rejects(m.sync(env));
+  assert.ok(!env.store.has(m.LOCK_FILE));
+});
+
+test("mergedManifest keeps lines another run wrote in the meantime", () => {
+  const disk = "# header\n1 a\n2 other-run\n";
+  const merged = m.mergedManifest(disk, new Set(["1 a", "3 mine"]));
+  assert.deepEqual([...m.parseManifest(merged)].sort(), ["1 a", "2 other-run", "3 mine"]);
+  assert.ok(m.mergedManifest("", new Set(["1 a"])).startsWith("# "));
+});
+
+test("manifest lines written by someone else during the sync survive", async () => {
+  const env = fakeEnv();
+  const original = env.http.getData;
+  env.http.getData = async (url) => {
+    const current = env.store.get(m.MANIFEST_FILE) ?? "";
+    env.store.set(m.MANIFEST_FILE, current + "9 https://other.example/x.pdf\n");
+    return original(url);
+  };
+  await m.sync(env);
+  const lines = m.parseManifest(env.store.get(m.MANIFEST_FILE));
+  assert.ok(lines.has("9 https://other.example/x.pdf"));
+  assert.ok(lines.has(`${MTIME} ${BASE}folie1.pdf`));
+});
+
+test("a course made of links says so instead of '0 new'", async () => {
+  const links = [{ section: 0, name: "Material", modules: [
+    { modname: "url", name: "GitHub", contents: [{ type: "url", fileurl: "https://github.example" }] },
+    { modname: "url", name: "Skript", contents: [{ type: "url", fileurl: "https://skript.example" }] },
+    { modname: "page", name: "Info", contents: [file("index.html")] },
+    { modname: "label", name: "Willkommen" },
+  ] }];
+  const env = fakeEnv({ sections: links });
+  const result = await m.sync(env);
+  assert.equal(m.summaryText(result), "Ökonometrie & Daten: no files (only: url 2, page 1)");
+  assert.ok(env.logs.some((l) => l === "Not supported yet (skipped): url 2, page 1"));
+});
