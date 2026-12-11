@@ -123,6 +123,12 @@ the same logic as the Python version and is tested under Node.js with a fake Moo
 3. Put `MoodleSync.js` into the Scriptable folder in Files (or create a new script named
    `Moodle Sync` in Scriptable and paste the file's text).
 
+**Order matters (found 11.12.2026):** giving Scriptable access to the Moodle folder made
+the shortcut's folder references stale ("The file doesn't exist" in Get File although the
+file is there, plus a prompt for "Documents"). Fix: pick On My iPad → Moodle again in
+every file action of the shortcut. For new users: create the Scriptable bookmark first,
+then add the shortcut (its first run asks for the folder).
+
 **In the shortcut** (case *Download* of the menu): replace the placeholder alert with
 Scriptable's **Run Script**: script `Moodle Sync`, **Run In App** on (downloads take
 longer than Shortcuts allows in the background).
