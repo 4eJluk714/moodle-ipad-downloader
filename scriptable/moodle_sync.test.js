@@ -384,3 +384,71 @@ test("an assignment error does not stop the course", async () => {
   assert.equal(result.courses[0].new, 1);
   assert.ok(env.logs.some((l) => l.startsWith("Could not load assignments")));
 });
+
+// --- files linked inside section texts (Statistical Inference case) ----------
+
+const HU = m.MOODLE_URL;
+const CHAPTER1 = `${HU}/pluginfile.php/7186089/course/section/1409193/Chapter1_StatInf1.pdf?time=1789463590579`;
+
+test("extractLinks reads href and text, skips mailto and relative links", () => {
+  const html = `<table><tr><td><a href="${CHAPTER1.replace(/&/g, "&amp;")}"><b>Chapter 1</b></a></td>
+    <td><a class="x" href='https://terrytao.example/blog'>Terence  Tao</a> <a href="mailto:a@b.de">mail</a>
+    <a href="/local/x">rel</a></td></tr></table>`;
+  assert.deepEqual(m.extractLinks(html), [
+    { href: CHAPTER1, text: "Chapter 1" },
+    { href: "https://terrytao.example/blog", text: "Terence Tao" },
+  ]);
+});
+
+test("embeddedFileItem: Moodle file via webservice/pluginfile.php, time as timemodified", () => {
+  const item = m.embeddedFileItem(CHAPTER1);
+  assert.equal(item.filename, "Chapter1_StatInf1.pdf");
+  assert.equal(item.fileurl, `${HU}/webservice/pluginfile.php/7186089/course/section/1409193/Chapter1_StatInf1.pdf?time=1789463590579`);
+  assert.equal(item.timemodified, 1789463590);
+  const ws = m.embeddedFileItem(`${HU}/webservice/pluginfile.php/1/course/section/2/R%20code%201.R`);
+  assert.equal(ws.fileurl, `${HU}/webservice/pluginfile.php/1/course/section/2/R%20code%201.R`);
+  assert.equal(ws.filename, "R code 1.R");
+  assert.equal(ws.timemodified, 1); // no time: download once
+  assert.equal(m.embeddedFileItem("https://terrytao.example/blog"), null);
+  assert.equal(m.embeddedFileItem(`${HU}/mod/resource/view.php?id=5`), null);
+  assert.ok(!m.embeddedFileItem(`${CHAPTER1}&token=${FAKE_TOKEN}`).fileurl.includes(FAKE_TOKEN));
+});
+
+const TABLE_SECTIONS = [
+  { section: 1, name: "Course Material", summary:
+    `<p>Lecture</p><table><tr><td><a href="${CHAPTER1}">Chapter 1</a></td></tr>
+     <tr><td><a href="${HU}/pluginfile.php/7186089/course/section/1409193/Deltamethod.R?time=1789463590000">R code</a></td>
+     <td><a href="https://terrytao.example/blog">Terence Tao</a></td>
+     <td><a href="${CHAPTER1}">Chapter 1 again</a></td></tr></table>`,
+    modules: [
+      { modname: "forum", name: "Forum" },
+      { modname: "label", name: "Info", description: `<a href="${HU}/pluginfile.php/9/mod_label/intro/Syllabus.pdf">Syllabus</a>` },
+    ] },
+];
+
+test("planEmbedded: Moodle files into the section folder, other links for Links.html, each URL once", () => {
+  const filtered = new Map();
+  const { downloads, external } = m.planEmbedded(TABLE_SECTIONS, { filtered });
+  assert.deepEqual(downloads.map((d) => d.path), [
+    "01 Course Material/Chapter1_StatInf1.pdf",
+    "01 Course Material/Syllabus.pdf",
+  ]);
+  assert.deepEqual([...filtered], [["r", 1]]);
+  assert.deepEqual(external.get(1), [["Terence Tao", "https://terrytao.example/blog"]]);
+});
+
+test("sync downloads files linked in a section text; Links.html gets the other links", async () => {
+  const env = fakeEnv({ sections: TABLE_SECTIONS });
+  const result = await m.sync(env);
+  assert.deepEqual(env.violations, []);
+  assert.equal(env.store.get(`${COURSE}/01 Course Material/Chapter1_StatInf1.pdf`), "data of Chapter1_StatInf1.pdf");
+  assert.ok(env.gets.every((url) => url.includes("/webservice/pluginfile.php/")));
+  assert.ok(env.store.get(`${COURSE}/Links.html`).includes("Terence Tao"));
+  assert.match(m.summaryText(result), /2 new, 0 updated, 0 skipped; 1 links in Links.html/);
+  assert.match(m.summaryText(result), /\(r 1\)/);
+
+  env.gets.length = 0;
+  const second = await m.sync(env);
+  assert.equal(env.gets.length, 0);
+  assert.equal(second.courses[0].skipped, 2);
+});

@@ -136,7 +136,8 @@ longer than Shortcuts allows in the background).
 What the script does: reads `_settings/token.txt` and `_settings/courses.txt`, downloads
 `resource` and `folder` files and assignment attachments of the chosen courses into
 `<Course>/<NN Section>/<Folder>/<file>` (attachments: `<NN Section>/<Assignment>/`),
-writes all links of a course into `<Course>/Links.html`, saves Moodle pages and
+downloads Moodle files linked inside section texts and labels (e.g. a table of chapters)
+into the section folder, writes all other links of a course into `<Course>/Links.html`, saves Moodle pages and
 assignment descriptions only with `SAVE_HTML = true` at the top of the script, documents only, skips files listed in
 `_settings/manifest.txt` (same format as Python) and shows a summary alert. An expired
 token is deleted, so the next shortcut run starts the login again.

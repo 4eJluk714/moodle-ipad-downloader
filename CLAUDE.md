@@ -29,6 +29,9 @@ on. Do only that step. If a request jumps ahead, say so and ask before doing it.
 ## Principles
 - Small steps: one task = one working result the user can run and check.
 - Official Moodle Web Services REST API only. **No HTML scraping, no browser automation.**
+  Moodle web pages are never opened or parsed. Allowed since 11.12.2026: reading the
+  links inside HTML text that the API itself returned (section summaries, labels), to
+  download Moodle files linked there and list other links in Links.html.
 - Everything runs locally on the user's machine. Course materials are never uploaded,
   stored on servers or shared.
 - Simplest solution first. Add complexity (new libraries, classes, async, frameworks)

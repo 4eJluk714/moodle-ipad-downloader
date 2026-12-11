@@ -8,6 +8,10 @@
 // - 'resource' and 'folder' files and assignment attachments; all links of a course
 //   ('url' modules) in one Links.html; Moodle pages and assignment descriptions as .html
 //   only with SAVE_HTML = true (off by default, like on the PC);
+// - files linked inside the text of sections and labels (e.g. a table of chapters whose
+//   links point to .../pluginfile.php/.../course/section/.../Chapter1.pdf): downloaded into
+//   the section folder; other links in that text go to Links.html. Only text that the API
+//   returned is read; Moodle web pages are never opened;
 // - documents only (DOCUMENT_EXTENSIONS); other files are counted, not downloaded;
 // - manifest Moodle/_settings/manifest.txt, one "timemodified fileurl" line per file:
 //   a listed file is not downloaded again, even after it was deleted (GoodNotes import).
@@ -235,11 +239,77 @@ function planAssignments(assignments, sections, { docsOnly = true, filtered = ne
   return { downloads, descriptions };
 }
 
+/** Every <a href="...">text</a> in an HTML text from the API, as {href, text} (unescaped). */
+function extractLinks(html) {
+  const links = [];
+  const pattern = /<a\b[^>]*?\bhref\s*=\s*(["'])(.*?)\1[^>]*>([\s\S]*?)<\/a>/gi;
+  for (const match of String(html ?? "").matchAll(pattern)) {
+    const href = unescapeHtml(match[2]);
+    const text = unescapeHtml(match[3].replace(/<[^>]*>/g, " ").replace(/\s+/g, " "));
+    if (/^https?:\/\//i.test(href)) links.push({ href, text: text || href });
+  }
+  return links;
+}
+
+/**
+ * A link to a file stored in this Moodle -> a file item like those of core_course_get_contents
+ * ({filename, fileurl, timemodified}), or null for any other link.
+ * Downloads with a token only work through webservice/pluginfile.php. The '?time=...'
+ * parameter (milliseconds) changes when the teacher replaces the file, so it serves as
+ * timemodified; without it the file is downloaded once and then kept.
+ */
+function embeddedFileItem(href) {
+  if (!href.startsWith(MOODLE_URL + "/") || !href.includes("/pluginfile.php/")) return null;
+  let url = withoutSecrets(href);
+  if (!url.includes("/webservice/pluginfile.php/")) {
+    url = url.replace("/pluginfile.php/", "/webservice/pluginfile.php/");
+  }
+  const [path, query = ""] = url.split("?");
+  let filename = path.split("/").pop();
+  try {
+    filename = decodeURIComponent(filename);
+  } catch (error) { /* keep it as it is */ }
+  const time = Number((query.match(/(?:^|&)time=(\d+)/) ?? [])[1]);
+  const timemodified = time ? Math.floor(time > 1e11 ? time / 1000 : time) : 1;
+  return { type: "file", filename, fileurl: url, timemodified, filesize: 0 };
+}
+
+/**
+ * Links inside section summaries and labels:
+ * {downloads: [{item, path}], external: Map(section number -> [[name, url], ...])}.
+ * Moodle files go into the section folder (documents only, same `used` set as the rest);
+ * every other link is collected for Links.html. Each URL is handled once per course.
+ */
+function planEmbedded(sections, { docsOnly = true, filtered = new Map(), used = new Set() } = {}) {
+  const downloads = [];
+  const external = new Map();
+  const seen = new Set();
+  for (const section of sections) {
+    const texts = [section.summary, ...(section.modules ?? [])
+      .filter((module) => module.modname === "label").map((module) => module.description)];
+    const sectionDir = sectionFolderName(section);
+    for (const { href, text } of texts.flatMap(extractLinks)) {
+      if (seen.has(href)) continue;
+      seen.add(href);
+      const item = embeddedFileItem(href);
+      if (!item) {
+        const key = section.section ?? 0;
+        external.set(key, [...(external.get(key) ?? []), [text, href]]);
+        continue;
+      }
+      const path = uniquePath(`${sectionDir}/${sanitizeName(item.filename)}`, used);
+      if (keepFile(item.filename, docsOnly, filtered)) downloads.push({ item, path });
+    }
+  }
+  return { downloads, external };
+}
+
 const escapeHtml = (text) => String(text)
   .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#x27;");
 
-/** {html, count}: a page with the course's links ('url' modules) by section, or null. Same page as Python. */
-function buildLinksPage(courseName, sections) {
+/** {html, count}: a page with the course's links by section, or null. Same page as Python;
+ * `external` adds the links found in section texts (see planEmbedded). */
+function buildLinksPage(courseName, sections, external = new Map()) {
   let body = "";
   let count = 0;
   for (const section of sections) {
@@ -250,6 +320,7 @@ function buildLinksPage(courseName, sections) {
         if (item.type === "url" && item.fileurl) links.push([module.name || item.filename || item.fileurl, item.fileurl]);
       }
     }
+    links.push(...(external.get(section.section ?? 0) ?? []));
     if (!links.length) continue;
     const heading = section.name || `Section ${section.section ?? 0}`;
     body += `<h2>${escapeHtml(heading)}</h2>\n<ul>\n`;
@@ -507,6 +578,8 @@ async function syncLocked(env, { docsOnly = true, saveHtml = SAVE_HTML } = {}) {
       const { downloads, descriptions } = planAssignments(assignments, sections,
         { docsOnly, filtered: result.filtered, used });
       planned.push(...downloads);
+      const embedded = planEmbedded(sections, { docsOnly, filtered: result.filtered, used });
+      planned.push(...embedded.downloads);
       for (const { item, path } of planned) {
         const line = manifestLine(item);
         if (line && known.has(line)) {
@@ -538,7 +611,7 @@ async function syncLocked(env, { docsOnly = true, saveHtml = SAVE_HTML } = {}) {
         if (status !== "skipped") env.log(`${status === "new" ? "New" : "Updated"}: ${path}`);
       }
       // Links.html: always, even without saveHtml; not counted as a downloaded file
-      const links = buildLinksPage(name, sections);
+      const links = buildLinksPage(name, sections, embedded.external);
       if (links) {
         stats.links = links.count;
         const status = writeTextIfChanged(files, `${courseDir}/${LINKS_FILE}`, links.html);
@@ -633,7 +706,7 @@ if (typeof FileManager !== "undefined" && typeof Request !== "undefined") {
     unescapeHtml, sanitizeName, sectionFolderName, uniquePath, withSubfolders, fileType, isDocument,
     withoutSecrets, manifestLine, parseManifest, parseCourseIds, planDownloads, describeTypes,
     countOtherModules, describeCounts, mergedManifest, LOCK_FILE, planAssignments, buildLinksPage,
-    writeTextIfChanged, SAVE_HTML,
+    writeTextIfChanged, SAVE_HTML, extractLinks, embeddedFileItem, planEmbedded, MOODLE_URL,
     downloadUrl, maskToken, formBody, summaryText, callApi, sync, UserError, TokenExpiredError,
     TOKEN_FILE, COURSES_FILE, MANIFEST_FILE, REST_URL,
   };
