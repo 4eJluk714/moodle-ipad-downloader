@@ -608,3 +608,9 @@ test("parameterFromArgs: 'choose' from any field the Run Script action may use",
   assert.equal(m.parameterFromArgs({}), "");
   assert.equal(m.parameterFromArgs(undefined), "");
 });
+
+test("summaryText: an empty line between courses, easier to read on the iPad", () => {
+  const course = (name) => ({ name, new: 1, updated: 0, skipped: 2, errors: 0 });
+  const text = m.summaryText({ courses: [course("A"), course("B")], filtered: new Map([["r", 3]]) });
+  assert.equal(text, "A: 1 new, 0 updated, 2 skipped\n\nB: 1 new, 0 updated, 2 skipped\n\nNot downloaded (not a document): 3 (r 3)");
+});

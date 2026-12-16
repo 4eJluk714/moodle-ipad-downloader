@@ -487,9 +487,9 @@ function summaryText(result) {
     }
   }
   if (result.filtered.size) {
-    lines.push("", `Not downloaded (not a document): ${describeTypes(result.filtered)}`);
+    lines.push(`Not downloaded (not a document): ${describeTypes(result.filtered)}`);
   }
-  return lines.join("\n");
+  return lines.join("\n\n"); // an empty line between courses: easier to read in the alert
 }
 
 // ---------------------------------------------------------------------------
