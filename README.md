@@ -46,7 +46,7 @@ and troubleshooting: [`shortcut/BUILD.md`](shortcut/BUILD.md).
 
 ## On a computer (Python)
 
-## Get a token
+### Get a token
 
 The script needs a Moodle web service token. HU Berlin logs in via SSO, so the token
 is taken from the mobile-app login flow:
@@ -68,7 +68,7 @@ is taken from the mobile-app login flow:
 > paste it into chats or issues. It expires after about 7 weeks; the script then asks
 > for a new one.
 
-## Install
+### Install
 
 Requires Python 3.10+ (Windows: `py` launcher).
 
@@ -79,7 +79,7 @@ py -m pip install -r requirements.txt
 Dependencies: `requests` (HTTP) and `keyring` (stores the token in the Windows
 Credential Manager).
 
-## Usage
+### Usage
 
 Open a terminal in this folder:
 
@@ -147,12 +147,16 @@ Drive path), or copy it via Finder / iTunes file sharing.
 
 ## Security & privacy
 
-- The token is stored in the OS keyring (Windows Credential Manager), never in a file,
-  and is never printed or logged.
-- API calls send the token in the **POST body**, not in the URL. File downloads
-  (`webservice/pluginfile.php`) require it as a URL parameter; error messages from those
-  downloads are masked (`token=***`).
-- Course materials **never leave your computer**: no server, no upload, no analytics.
+- **Computer (Python):** the token is stored in the OS keyring (Windows Credential
+  Manager), never in a file, and is never printed or logged.
+- **iPad:** Shortcuts cannot use the Keychain, so the shortcut stores the token in
+  `On My iPad/Moodle/_settings/token.txt` — on the device only, not in iCloud Drive.
+  It clears the clipboard after reading the login link. Do not move the `Moodle`
+  folder to iCloud Drive or share `_settings/`.
+- In both versions, API calls send the token in the **POST body**, not in the URL. File
+  downloads (`webservice/pluginfile.php`) require it as a URL parameter; error messages
+  from those downloads are masked (`token=***`).
+- Course materials **never leave your device**: no server, no upload, no analytics.
   `downloads/`, `config.json` and `.env` files are in `.gitignore`.
 
 ## Limitations

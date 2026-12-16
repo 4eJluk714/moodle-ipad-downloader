@@ -15,7 +15,8 @@ in job interviews.
   and one alternative you rejected. Keep it interview-ready, not a lecture.
 
 ## Current stage
-Stage 2 — iPad MVP via the iOS Shortcuts app (work on the `stage-2` branch).
+Stage 2 — iPad MVP via the iOS Shortcuts app, in beta since 16.12.2026 (release v0.3.0).
+`stage-2` is merged into `main`; new work goes on a short feature branch from `main`.
 Stage 1 (Python core, desktop) is done and is the reference implementation. Shortcuts
 can't be generated as files, so the shortcut (login, course choice) is built by hand on
 the iPad from `shortcut/BUILD.md`; the download logic lives in the Scriptable script
