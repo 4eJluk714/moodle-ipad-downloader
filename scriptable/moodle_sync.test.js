@@ -585,3 +585,17 @@ test("run without courses.txt opens the picker first", async () => {
   assert.equal(ui.shown.length, 1);
   assert.equal(env.store.get(m.COURSES_FILE), "5\n");
 });
+
+test("pickerRows: same name and same subtitle get the start month added", () => {
+  const courses = [
+    { id: 1, fullname: "Statistik", coursecategory: "Institut für Statistik", startdate: Date.UTC(2025, 3, 14) / 1000 },
+    { id: 2, fullname: "Statistik", coursecategory: "Institut für Statistik", startdate: Date.UTC(2026, 9, 12) / 1000 },
+    { id: 3, fullname: "Analysis", coursecategory: "Institut für Statistik", startdate: Date.UTC(2026, 9, 12) / 1000 },
+  ];
+  const rows = m.pickerRows(courses, []);
+  assert.deepEqual(rows.map((r) => [r.id, r.subtitle]), [
+    [3, "Institut für Statistik"],
+    [2, "Institut für Statistik · 10/2026"],
+    [1, "Institut für Statistik · 04/2025"],
+  ]);
+});

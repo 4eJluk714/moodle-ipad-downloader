@@ -198,12 +198,26 @@ function semesterLabel(course) {
  * (so they are not dropped silently), newest semester first, chosen ones checked. */
 function pickerRows(courses, chosenIds) {
   const chosen = new Set(chosenIds);
-  return courses
+  const rows = courses
     .filter((c) => !c.hidden || chosen.has(c.id))
     .map((c) => ({ id: c.id, name: unescapeHtml(c.fullname ?? ""), subtitle: semesterLabel(c),
       checked: chosen.has(c.id), start: c.startdate ?? 0 }))
-    .sort((a, b) => b.start - a.start || a.name.localeCompare(b.name))
-    .map(({ start, ...row }) => row);
+    .sort((a, b) => b.start - a.start || a.name.localeCompare(b.name));
+  // Same name and subtitle (e.g. the category is an institute, not a semester):
+  // add the start month so the two "Statistik" rows can be told apart
+  const seen = new Map();
+  for (const r of rows) {
+    const key = `${r.name}\n${r.subtitle}`;
+    seen.set(key, (seen.get(key) ?? 0) + 1);
+  }
+  return rows.map(({ start, ...row }) => {
+    if (seen.get(`${row.name}\n${row.subtitle}`) > 1 && start > 0) {
+      const date = new Date(start * 1000);
+      const month = `${String(date.getUTCMonth() + 1).padStart(2, "0")}/${date.getUTCFullYear()}`;
+      row.subtitle = row.subtitle ? `${row.subtitle} \u00B7 ${month}` : month;
+    }
+    return row;
+  });
 }
 
 /** Keep the file, or count it in `filtered` when docsOnly and it is not a document. */
