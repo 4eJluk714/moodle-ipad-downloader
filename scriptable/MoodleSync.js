@@ -178,6 +178,31 @@ function parseCourseIds(text) {
   return String(text ?? "").split(/\r?\n/).map((l) => l.trim()).filter((l) => /^\d+$/.test(l)).map(Number);
 }
 
+/** One id per line, the format the shortcut wrote before v0.4 (and parseCourseIds reads). */
+function coursesFileText(ids) {
+  return ids.join("\n") + "\n";
+}
+
+/** Subtitle in the course list: the category (the semester at most universities),
+ * else the start year, else nothing. Tells apart courses with the same name. */
+function semesterLabel(course) {
+  const category = unescapeHtml(course.coursecategory ?? "");
+  if (category) return category;
+  return course.startdate > 0 ? String(new Date(course.startdate * 1000).getUTCFullYear()) : "";
+}
+
+/** Rows of the course picker: courses hidden on the Dashboard only when already chosen
+ * (so they are not dropped silently), newest semester first, chosen ones checked. */
+function pickerRows(courses, chosenIds) {
+  const chosen = new Set(chosenIds);
+  return courses
+    .filter((c) => !c.hidden || chosen.has(c.id))
+    .map((c) => ({ id: c.id, name: unescapeHtml(c.fullname ?? ""), subtitle: semesterLabel(c),
+      checked: chosen.has(c.id), start: c.startdate ?? 0 }))
+    .sort((a, b) => b.start - a.start || a.name.localeCompare(b.name))
+    .map(({ start, ...row }) => row);
+}
+
 /** Keep the file, or count it in `filtered` when docsOnly and it is not a document. */
 function keepFile(filename, docsOnly, filtered) {
   if (!docsOnly || isDocument(filename)) return true;
@@ -726,5 +751,6 @@ if (typeof FileManager !== "undefined" && typeof Request !== "undefined") {
     writeTextIfChanged, SAVE_HTML, extractLinks, embeddedFileItem, planEmbedded, MOODLE_URL,
     downloadUrl, maskToken, formBody, summaryText, callApi, sync, UserError, TokenExpiredError,
     TOKEN_FILE, COURSES_FILE, MANIFEST_FILE, REST_URL, SITE_FILE, DEFAULT_SITE, normalizeSite,
+    coursesFileText, semesterLabel, pickerRows,
   };
 }

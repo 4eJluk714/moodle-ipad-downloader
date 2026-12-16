@@ -488,3 +488,33 @@ test("a broken site.txt gives a friendly error", async () => {
   await assert.rejects(m.sync(env), /must look like https:\/\//);
   assert.ok(!env.store.has(m.LOCK_FILE));
 });
+
+// --- course picker (v0.4) -------------------------------------------------------
+
+test("semesterLabel: category, else start year, else empty", () => {
+  assert.equal(m.semesterLabel({ coursecategory: " WiSe 2026/27 &amp; X " }), "WiSe 2026/27 & X");
+  assert.equal(m.semesterLabel({ coursecategory: "", startdate: 1760000000 }), "2025");
+  assert.equal(m.semesterLabel({ startdate: 0 }), "");
+  assert.equal(m.semesterLabel({}), "");
+});
+
+test("pickerRows: hidden only when chosen, newest first, chosen checked, same names kept", () => {
+  const courses = [
+    { id: 1, fullname: "Statistik", coursecategory: "SoSe 2025", startdate: 1740000000 },
+    { id: 2, fullname: "Statistik", coursecategory: "WiSe 2026/27", startdate: 1790000000 },
+    { id: 3, fullname: "Alt &amp; versteckt", startdate: 1700000000, hidden: true },
+    { id: 4, fullname: "Versteckt, gewählt", startdate: 1700000000, hidden: true },
+    { id: 5, fullname: "Analysis", coursecategory: "WiSe 2026/27", startdate: 1790000000 },
+  ];
+  const rows = m.pickerRows(courses, [1, 4, 999]);
+  assert.deepEqual(rows.map((r) => r.id), [5, 2, 1, 4]);
+  assert.deepEqual(rows.map((r) => r.checked), [false, false, true, true]);
+  assert.deepEqual(rows.slice(1, 3).map((r) => r.subtitle), ["WiSe 2026/27", "SoSe 2025"]);
+  assert.equal(rows[3].name, "Versteckt, gewählt");
+  assert.ok(!rows.some((r) => r.id === 999)); // no longer enrolled: dropped on the next save
+});
+
+test("coursesFileText: one id per line, readable by parseCourseIds", () => {
+  assert.equal(m.coursesFileText([12, 34]), "12\n34\n");
+  assert.deepEqual(m.parseCourseIds(m.coursesFileText([12, 34])), [12, 34]);
+});
