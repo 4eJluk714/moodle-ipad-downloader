@@ -147,10 +147,25 @@ token is deleted, so the next shortcut run starts the login again.
 The folder chosen in the shortcut's file actions belongs to this iPad and does not
 travel with a shared shortcut. Before sharing: shortcut → ⓘ (details) → **Setup** →
 add an **import question** for the folder of every action that saves or reads a file
-(Save `token.txt`, Get File `token.txt`, Save `courses.txt`), e.g. "Choose On My iPad →
-Moodle". Then Share → Copy iCloud Link. The token is not part of the shortcut (it lives
-in `_settings/token.txt`), so the link is safe to share. Remove test shortcuts
-(Moodle Test, Save Test) from what you share.
+(Save `site.txt`, Save `token.txt`, Get File `token.txt`, Save `courses.txt`), e.g.
+"Choose On My iPad → Moodle". In the parameter list pick **Folder**, not *Ask Where To
+Save*. Then Share → Copy iCloud Link. The token is not part of the shortcut (it lives
+in `_settings/token.txt`), so the link is safe to share — as long as the **If** action
+compares with the literal `moodledl://token=` only, never with a pasted real link.
+Remove test shortcuts (Moodle Test, Save Test) from what you share.
+
+Published (16.12.2026): https://www.icloud.com/shortcuts/246debe821c74281b1e544583ac17970
+
+Pitfalls met while building v0.3:
+
+- *Site* + `/path` in a URL field means the variable directly followed by the text. A
+  typed ` + ` becomes part of the URL ("server with the specified hostname could not be
+  found", or Open URLs silently does nothing).
+- Copying `moodledl://token=` (e.g. to type it into the If) leaves it in the clipboard:
+  the next run tries to parse it and fails at Get Item at Index 2. Copy any other word
+  first.
+- Picking the folder again in one file action can make the others stale ("The file
+  doesn't exist"): re-pick it in every file action.
 
 ## v0.3: any Moodle, not only HU (11.12.2026)
 

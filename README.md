@@ -33,10 +33,15 @@ A shortcut plus a script for the free app [Scriptable](https://scriptable.app):
 - Works with any Moodle that allows the official Moodle app: the shortcut asks for the
   address when you add it (default: HU Berlin). The Python version is HU-only for now.
 
+Install:
+
+- Script: [`MoodleSync.js` (latest release)](https://github.com/4eJluk714/moodle-ipad-downloader/releases/latest/download/MoodleSync.js)
+- Shortcut: [Moodle Sync (iCloud link)](https://www.icloud.com/shortcuts/246debe821c74281b1e544583ac17970)
+
 Setup: Files → create `On My iPad/Moodle`; Scriptable → Settings → File Bookmarks →
 add that folder as `Moodle`; save `MoodleSync.js` into the Scriptable folder; then add
-the shortcut and pick the same folder when asked. Details and troubleshooting:
-[`shortcut/BUILD.md`](shortcut/BUILD.md).
+the shortcut, enter your Moodle address and pick the same folder when asked. Details
+and troubleshooting: [`shortcut/BUILD.md`](shortcut/BUILD.md).
 
 ## On a computer (Python)
 
