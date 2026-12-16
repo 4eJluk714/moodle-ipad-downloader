@@ -798,6 +798,7 @@ function scriptableUi() {
         // Scriptable only shows an X; a real "Done" row closes the list the same way
         const done = new UITableRow();
         done.dismissOnSelect = true;
+        done.onSelect = () => {}; // Scriptable makes a row tappable only when it has onSelect
         const doneCell = done.addText("Done");
         doneCell.titleColor = Color.blue();
         doneCell.titleFont = Font.boldSystemFont(17);
