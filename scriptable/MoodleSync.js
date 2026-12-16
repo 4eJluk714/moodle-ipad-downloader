@@ -577,12 +577,49 @@ async function loadAssignments(env, token, courseId) {
   }
 }
 
-async function syncLocked(baseEnv, { docsOnly = true, saveHtml = SAVE_HTML } = {}) {
+/** The Moodle site and token for API calls; a friendly error before the first login. */
+function loadLogin(baseEnv) {
   const { files } = baseEnv;
   const site = files.exists(SITE_FILE) ? normalizeSite(files.readString(SITE_FILE)) : DEFAULT_SITE;
-  const env = { ...baseEnv, site };
   const token = files.exists(TOKEN_FILE) ? files.readString(TOKEN_FILE).trim() : "";
   if (!token) throw new UserError("No Moodle login yet. Run the Moodle Sync shortcut first.");
+  return { env: { ...baseEnv, site }, token };
+}
+
+/** Let the user tick courses (ui.pickCourses) and save them to courses.txt; return
+ * {download, message}. Nothing ticked keeps the old choice. ui.confirmDownload asks
+ * "Download now?" so nobody has to run the shortcut a second time. */
+async function chooseCourses(baseEnv, ui) {
+  const { env, token } = loadLogin(baseEnv);
+  const { files } = env;
+  const chosen = files.exists(COURSES_FILE) ? parseCourseIds(files.readString(COURSES_FILE)) : [];
+  // with hidden ones: a chosen course hidden on the Dashboard stays in the list
+  const all = await callApi(env, token, "core_course_get_enrolled_courses_by_timeline_classification",
+    { classification: "allincludinghidden", limit: 0 });
+  const rows = pickerRows(all.courses ?? [], chosen);
+  if (!rows.length) return { download: false, message: "No courses found in your Moodle account." };
+  const ids = await ui.pickCourses(rows);
+  if (!ids.length) return { download: false, message: "No courses chosen, nothing changed." };
+  files.writeString(COURSES_FILE, coursesFileText(ids));
+  return { download: await ui.confirmDownload(ids.length), message: null };
+}
+
+/** Entry point: parameter "choose" (the shortcut's "Choose courses") or no courses yet
+ * opens the picker; otherwise download. Returns the text for the final alert, or null. */
+async function run(env, ui, parameter) {
+  const { files } = env;
+  const hasCourses = files.exists(COURSES_FILE) && parseCourseIds(files.readString(COURSES_FILE)).length > 0;
+  if (parameter === "choose" || !hasCourses) {
+    const choice = await chooseCourses(env, ui);
+    if (!choice.download) return choice.message;
+  }
+  return summaryText(await sync(env));
+}
+
+async function syncLocked(baseEnv, { docsOnly = true, saveHtml = SAVE_HTML } = {}) {
+  const { env, token } = loadLogin(baseEnv);
+  const { files } = env;
+  const site = env.site;
   const ids = files.exists(COURSES_FILE) ? parseCourseIds(files.readString(COURSES_FILE)) : [];
   if (!ids.length) throw new UserError("No courses chosen yet. Run the shortcut and tap \"Choose courses\".");
 
@@ -751,6 +788,6 @@ if (typeof FileManager !== "undefined" && typeof Request !== "undefined") {
     writeTextIfChanged, SAVE_HTML, extractLinks, embeddedFileItem, planEmbedded, MOODLE_URL,
     downloadUrl, maskToken, formBody, summaryText, callApi, sync, UserError, TokenExpiredError,
     TOKEN_FILE, COURSES_FILE, MANIFEST_FILE, REST_URL, SITE_FILE, DEFAULT_SITE, normalizeSite,
-    coursesFileText, semesterLabel, pickerRows,
+    coursesFileText, semesterLabel, pickerRows, chooseCourses, run,
   };
 }

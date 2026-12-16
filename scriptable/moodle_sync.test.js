@@ -110,7 +110,10 @@ test("describeTypes: most common first", () => {
 
 // --- sync() against a fake Moodle ------------------------------------------------
 
-function fakeEnv({ token = FAKE_TOKEN, courses = "5\n", sections = SECTIONS, expired = false, assignments = null } = {}) {
+const COURSE_LIST = [{ id: 5, fullname: "Ökonometrie &amp; Daten " }, { id: 6, fullname: "Statistik" }];
+
+function fakeEnv({ token = FAKE_TOKEN, courses = "5\n", sections = SECTIONS, expired = false, assignments = null,
+  courseList = COURSE_LIST } = {}) {
   const store = new Map();
   if (token) store.set(m.TOKEN_FILE, token + "\n");
   if (courses !== null) store.set(m.COURSES_FILE, courses);
@@ -132,9 +135,7 @@ function fakeEnv({ token = FAKE_TOKEN, courses = "5\n", sections = SECTIONS, exp
         }
         if (expired) return { status: 200, text: JSON.stringify({ exception: "x", errorcode: "invalidtoken" }) };
         const answers = {
-          core_course_get_enrolled_courses_by_timeline_classification: {
-            courses: [{ id: 5, fullname: "Ökonometrie &amp; Daten " }, { id: 6, fullname: "Statistik" }],
-          },
+          core_course_get_enrolled_courses_by_timeline_classification: { courses: structuredClone(courseList) },
           core_course_get_contents: structuredClone(sections),
         };
         if (assignments) {
@@ -517,4 +518,70 @@ test("pickerRows: hidden only when chosen, newest first, chosen checked, same na
 test("coursesFileText: one id per line, readable by parseCourseIds", () => {
   assert.equal(m.coursesFileText([12, 34]), "12\n34\n");
   assert.deepEqual(m.parseCourseIds(m.coursesFileText([12, 34])), [12, 34]);
+});
+
+/** A stand-in for the iPad screen: records what it was shown and answers as told. */
+function fakeUi({ pick = (rows) => rows.filter((r) => r.checked).map((r) => r.id), download = true } = {}) {
+  const ui = {
+    shown: [], asked: [],
+    async pickCourses(rows) { ui.shown.push(rows); return typeof pick === "function" ? pick(rows) : pick; },
+    async confirmDownload(count) { ui.asked.push(count); return download; },
+  };
+  return ui;
+}
+
+test("choose: saves picked ids and downloads after \"Download now\"", async () => {
+  const env = fakeEnv({ courses: "6\n" });
+  const ui = fakeUi({ pick: [5, 6] });
+  const message = await m.run(env, ui, "choose");
+  assert.deepEqual(ui.shown[0].map((r) => [r.id, r.name, r.checked]).sort(),
+    [[5, COURSE, false], [6, "Statistik", true]]);
+  assert.equal(env.store.get(m.COURSES_FILE), "5\n6\n");
+  assert.deepEqual(ui.asked, [2]);
+  assert.match(message, new RegExp(`${COURSE}: 3 new`));
+  assert.deepEqual(env.violations, []);
+});
+
+test("choose: nothing picked leaves courses.txt as it was", async () => {
+  const env = fakeEnv();
+  const ui = fakeUi({ pick: [] });
+  assert.equal(await m.run(env, ui, "choose"), "No courses chosen, nothing changed.");
+  assert.equal(env.store.get(m.COURSES_FILE), "5\n");
+  assert.deepEqual(ui.asked, []);
+  assert.deepEqual(env.gets, []);
+});
+
+test("choose: \"Later\" saves without downloading", async () => {
+  const env = fakeEnv();
+  const ui = fakeUi({ pick: [6], download: false });
+  assert.equal(await m.run(env, ui, "choose"), null);
+  assert.equal(env.store.get(m.COURSES_FILE), "6\n");
+  assert.deepEqual(env.gets, []);
+  assert.ok(!env.store.has(m.LOCK_FILE));
+});
+
+test("choose: no courses in the account gives a message, no empty list", async () => {
+  const ui = fakeUi();
+  assert.equal(await m.run(fakeEnv({ courseList: [] }), ui, "choose"), "No courses found in your Moodle account.");
+  assert.deepEqual(ui.shown, []);
+});
+
+test("choose: an expired token is reported like in the download", async () => {
+  await assert.rejects(m.run(fakeEnv({ expired: true }), fakeUi(), "choose"), (e) => e instanceof m.TokenExpiredError);
+  await assert.rejects(m.run(fakeEnv({ token: "" }), fakeUi(), "choose"), /Run the Moodle Sync shortcut first/);
+});
+
+test("run without parameter and with courses only downloads (no picker)", async () => {
+  const ui = fakeUi();
+  const message = await m.run(fakeEnv(), ui, undefined);
+  assert.deepEqual(ui.shown, []);
+  assert.match(message, /3 new/);
+});
+
+test("run without courses.txt opens the picker first", async () => {
+  const env = fakeEnv({ courses: null });
+  const ui = fakeUi({ pick: [5] });
+  assert.match(await m.run(env, ui, undefined), /3 new/);
+  assert.equal(ui.shown.length, 1);
+  assert.equal(env.store.get(m.COURSES_FILE), "5\n");
 });
