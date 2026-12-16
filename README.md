@@ -39,7 +39,7 @@ Install (all free):
 
 1. App: [Scriptable](https://apps.apple.com/app/id1405459188) from the App Store
 2. Script: [`MoodleSync.js` (latest release)](https://github.com/4eJluk714/moodle-ipad-downloader/releases/latest/download/MoodleSync.js)
-3. Shortcut: [Moodle Sync (iCloud link)](https://www.icloud.com/shortcuts/246debe821c74281b1e544583ac17970)
+3. Shortcut: [Moodle Sync (iCloud link)](https://www.icloud.com/shortcuts/2c88332ce23941149cf23797f1e05322)
 
 Setup: Files → create `On My iPad/Moodle`; Scriptable → Settings → File Bookmarks →
 add that folder as `Moodle`; save `MoodleSync.js` into the Scriptable folder; then add

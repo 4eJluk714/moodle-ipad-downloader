@@ -154,7 +154,8 @@ in `_settings/token.txt`), so the link is safe to share — as long as the **If*
 compares with the literal `moodledl://token=` only, never with a pasted real link.
 Remove test shortcuts (Moodle Test, Save Test) from what you share.
 
-Published (16.12.2026): https://www.icloud.com/shortcuts/246debe821c74281b1e544583ac17970
+Published (16.12.2026, v0.4: course choice in the script): https://www.icloud.com/shortcuts/2c88332ce23941149cf23797f1e05322
+(v0.3 link, replaced: https://www.icloud.com/shortcuts/246debe821c74281b1e544583ac17970)
 
 Pitfalls met while building v0.3:
 
