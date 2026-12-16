@@ -1,10 +1,13 @@
 // Moodle Sync — Scriptable script for the iPad (stage 2 of moodle-ipad-downloader).
 //
-// Downloads the courses chosen in the "Moodle Sync" shortcut into the Files app:
+// Downloads the chosen Moodle courses into the Files app:
 //   On My iPad/Moodle/<Course>/<NN Section>/<Folder>/<file>
-// The shortcut does the login (it writes Moodle/_settings/token.txt) and the course
-// choice (Moodle/_settings/courses.txt, one course id per line); its "Download" button
-// runs this script. The logic mirrors the Python version (downloader.py):
+// The "Moodle Sync" shortcut does the login (it writes Moodle/_settings/token.txt) and
+// runs this script: "Download" without a parameter, "Choose courses" with the parameter
+// "choose". Choosing shows a list of course names with the semester, saves the ticked
+// ones to Moodle/_settings/courses.txt (one course id per line) and offers to download
+// right away; without any chosen course the download opens the list first.
+// The download logic mirrors the Python version (downloader.py):
 // - 'resource' and 'folder' files and assignment attachments; all links of a course
 //   ('url' modules) in one Links.html; Moodle pages and assignment descriptions as .html
 //   only with SAVE_HTML = true (off by default, like on the PC);
@@ -755,26 +758,82 @@ function scriptableEnv() {
   };
 }
 
+/** The course list and the "Download now?" question on the iPad (see run()). */
+function scriptableUi() {
+  return {
+    async pickCourses(rows) {
+      const checked = new Set(rows.filter((r) => r.checked).map((r) => r.id));
+      const table = new UITable();
+      table.showSeparators = true;
+      const render = () => {
+        table.removeAllRows();
+        const header = new UITableRow();
+        header.isHeader = true;
+        header.addText("Tick your courses, then tap Done");
+        table.addRow(header);
+        const allChecked = checked.size === rows.length;
+        const toggleAll = new UITableRow();
+        toggleAll.dismissOnSelect = false;
+        toggleAll.addText(allChecked ? "Select none" : "Select all").titleColor = Color.blue();
+        toggleAll.onSelect = () => {
+          if (allChecked) checked.clear();
+          else rows.forEach((r) => checked.add(r.id));
+          render();
+        };
+        table.addRow(toggleAll);
+        for (const r of rows) {
+          const row = new UITableRow();
+          row.height = r.subtitle ? 60 : 44;
+          row.dismissOnSelect = false;
+          row.addText(checked.has(r.id) ? "\u2713" : "\u25CB").widthWeight = 8;
+          const text = r.subtitle ? row.addText(r.name, r.subtitle) : row.addText(r.name);
+          text.widthWeight = 92;
+          text.subtitleColor = Color.gray();
+          row.onSelect = () => {
+            if (checked.has(r.id)) checked.delete(r.id);
+            else checked.add(r.id);
+            render();
+          };
+          table.addRow(row);
+        }
+        table.reload();
+      };
+      render();
+      await table.present(false); // resolves when the user taps Done
+      return rows.filter((r) => checked.has(r.id)).map((r) => r.id);
+    },
+    async confirmDownload(count) {
+      const alert = new Alert();
+      alert.title = "Moodle Sync";
+      alert.message = `${count} course${count === 1 ? "" : "s"} saved. Download now?`;
+      alert.addAction("Download now");
+      alert.addCancelAction("Later");
+      return (await alert.present()) === 0;
+    },
+  };
+}
+
 async function runInScriptable() {
   let message;
+  let env;
+  // Run Script in the shortcut passes "choose" for "Choose courses"; run in the app: none
+  const parameter = typeof args !== "undefined" ? String(args.shortcutParameter ?? "").trim().toLowerCase() : "";
   try {
-    const env = scriptableEnv();
-    try {
-      message = summaryText(await sync(env));
-    } catch (error) {
-      if (error instanceof TokenExpiredError) env.files.remove(TOKEN_FILE); // next shortcut run logs in again
-      throw error;
-    }
+    env = scriptableEnv();
+    message = await run(env, scriptableUi(), parameter);
   } catch (error) {
+    if (error instanceof TokenExpiredError && env) env.files.remove(TOKEN_FILE); // next shortcut run logs in again
     message = error instanceof UserError ? error.message : "Unexpected error: " + maskToken(error.message ?? error, "");
   }
-  console.log(message);
-  const alert = new Alert();
-  alert.title = "Moodle Sync";
-  alert.message = message;
-  alert.addAction("OK");
-  await alert.present();
-  Script.setShortcutOutput(message);
+  if (message !== null) {
+    console.log(message);
+    const alert = new Alert();
+    alert.title = "Moodle Sync";
+    alert.message = message;
+    alert.addAction("OK");
+    await alert.present();
+  }
+  Script.setShortcutOutput(message ?? "");
   Script.complete();
 }
 
