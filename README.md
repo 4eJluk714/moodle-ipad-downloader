@@ -23,8 +23,10 @@ A shortcut plus a script for the free app [Scriptable](https://scriptable.app):
 
 - The **shortcut** (built from [`shortcut/BUILD.md`](shortcut/BUILD.md), shared as an
   iCloud link) logs in via the HU login page in Safari, stores the Moodle token in
-  `On My iPad/Moodle/_settings/token.txt` and lets you choose your courses.
-- Its **Download** button runs [`scriptable/MoodleSync.js`](scriptable/MoodleSync.js):
+  `On My iPad/Moodle/_settings/token.txt` and opens the script.
+- **Choose courses** shows your courses by name and semester in a list with
+  checkmarks, saves your choice and offers to download right away.
+- **Download** runs [`scriptable/MoodleSync.js`](scriptable/MoodleSync.js):
   files, folders, assignment attachments and PDFs linked in section texts go into
   `On My iPad/Moodle/<Course>/<NN Section>/…`, documents only, all other links into
   `Links.html` per course. A text manifest makes re-runs download only new or

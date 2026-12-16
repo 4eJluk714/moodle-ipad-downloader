@@ -183,3 +183,33 @@ writes that file and uses the same address for login and course list:
 
 Works only where the university allows the official Moodle app (same access). Quick
 check for a new university: if the Moodle app can log in there, this tool can too.
+
+## v0.4: course choice in the script (16.12.2026)
+
+The script now shows the course list itself (names with the semester, checkmarks,
+"Select all / none") and asks "Download now?" after saving the choice. The shortcut
+only logs in and opens the script. Why: the list needed "Name (#id)" because Shortcuts
+can't use course names with dots as dictionary keys; in the script it is a plain list.
+And a change of the script is a new GitHub release, a change of the shortcut is a new
+iCloud link that everyone has to reinstall, so the logic lives in the script.
+
+1. Save the new `MoodleSync.js` into the Scriptable folder, **replacing** the old one.
+2. In the shortcut, delete the course list request: **Get Text from Input** (step 21),
+   **Set Variable** `Token` (22) and **Get Contents of URL** (23). The script asks
+   Moodle itself; the token check (steps 15–20) stays.
+3. **Case Choose courses:** delete every action inside it (steps 26–40, from Get
+   Dictionary Value to Show Alert) and add Scriptable's **Run Script**: script
+   `Moodle Sync`, **Run In App** on, **Parameter** = text `choose`.
+4. **Case Download** stays: Run Script without a parameter. If no courses are chosen
+   yet, the script opens the list first.
+5. Sharing: the *Save courses.txt* action is gone, so import questions for the folder
+   are needed only on Save `site.txt`, Save `token.txt` and Get File `token.txt` (plus
+   the Moodle address). Then Share → Copy iCloud Link (a new link).
+
+**Test:**
+- Choose courses → list with course names and semesters, your current courses ticked.
+  Untick one, tap Done → "N courses saved. Download now?" → *Download now* → summary.
+- Choose courses → untick all, Done → "No courses chosen, nothing changed."
+  (`_settings/courses.txt` keeps the old choice.)
+- Choose courses → change something → *Later* → no alert, nothing downloaded; then
+  Download → summary for the new choice.
