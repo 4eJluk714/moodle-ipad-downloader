@@ -792,8 +792,16 @@ function scriptableUi() {
         table.removeAllRows();
         const header = new UITableRow();
         header.isHeader = true;
+        header.dismissOnSelect = false;
         header.addText("Tick your courses, then tap Done");
         table.addRow(header);
+        // Scriptable only shows an X; a real "Done" row closes the list the same way
+        const done = new UITableRow();
+        done.dismissOnSelect = true;
+        const doneCell = done.addText("Done");
+        doneCell.titleColor = Color.blue();
+        doneCell.titleFont = Font.boldSystemFont(17);
+        table.addRow(done);
         const allChecked = checked.size === rows.length;
         const toggleAll = new UITableRow();
         toggleAll.dismissOnSelect = false;
