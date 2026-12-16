@@ -200,6 +200,10 @@ iCloud link that everyone has to reinstall, so the logic lives in the script.
 3. **Case Choose courses:** delete every action inside it (steps 26–40, from Get
    Dictionary Value to Show Alert) and add Scriptable's **Run Script**: script
    `Moodle Sync`, **Run In App** on, **Parameter** = text `choose`.
+   Newer Scriptable shows the action as **Run saved script named MoodleSync**: tap the
+   arrow to expand it, set **Input Type** to **Text** and type `choose` into the text
+   field; **Open When Run** on (the list needs the app). With Input Type *None* the
+   script gets no parameter and simply downloads (found on the iPad, 16.12.2026).
 4. **Case Download** stays: Run Script without a parameter. If no courses are chosen
    yet, the script opens the list first.
 5. Sharing: the *Save courses.txt* action is gone, so import questions for the folder

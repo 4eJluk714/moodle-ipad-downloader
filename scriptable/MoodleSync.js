@@ -772,6 +772,15 @@ function scriptableEnv() {
   };
 }
 
+/** The text the shortcut passed ("choose" for "Choose courses"), lower case, or "".
+ * The old Run Script action fills args.shortcutParameter; the newer "Run saved script"
+ * action with Input Type = Text may deliver it as args.plainTexts, so both are read. */
+function parameterFromArgs(a) {
+  const candidates = [a?.shortcutParameter, ...(Array.isArray(a?.plainTexts) ? a.plainTexts : [])].flat();
+  const text = candidates.find((c) => (typeof c === "string" || typeof c === "number") && String(c).trim());
+  return text === undefined ? "" : String(text).trim().toLowerCase();
+}
+
 /** The course list and the "Download now?" question on the iPad (see run()). */
 function scriptableUi() {
   return {
@@ -830,8 +839,8 @@ function scriptableUi() {
 async function runInScriptable() {
   let message;
   let env;
-  // Run Script in the shortcut passes "choose" for "Choose courses"; run in the app: none
-  const parameter = typeof args !== "undefined" ? String(args.shortcutParameter ?? "").trim().toLowerCase() : "";
+  // "Choose courses" in the shortcut passes "choose"; run in the app: none
+  const parameter = parameterFromArgs(typeof args !== "undefined" ? args : undefined);
   try {
     env = scriptableEnv();
     message = await run(env, scriptableUi(), parameter);
@@ -861,6 +870,6 @@ if (typeof FileManager !== "undefined" && typeof Request !== "undefined") {
     writeTextIfChanged, SAVE_HTML, extractLinks, embeddedFileItem, planEmbedded, MOODLE_URL,
     downloadUrl, maskToken, formBody, summaryText, callApi, sync, UserError, TokenExpiredError,
     TOKEN_FILE, COURSES_FILE, MANIFEST_FILE, REST_URL, SITE_FILE, DEFAULT_SITE, normalizeSite,
-    coursesFileText, semesterLabel, pickerRows, chooseCourses, run,
+    coursesFileText, semesterLabel, pickerRows, chooseCourses, run, parameterFromArgs,
   };
 }

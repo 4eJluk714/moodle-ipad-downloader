@@ -599,3 +599,12 @@ test("pickerRows: same name and same subtitle get the start month added", () => 
     [1, "Institut für Statistik · 04/2025"],
   ]);
 });
+
+test("parameterFromArgs: 'choose' from any field the Run Script action may use", () => {
+  assert.equal(m.parameterFromArgs({ shortcutParameter: " Choose\n" }), "choose");
+  assert.equal(m.parameterFromArgs({ shortcutParameter: ["choose"] }), "choose");
+  assert.equal(m.parameterFromArgs({ shortcutParameter: null, plainTexts: ["choose"] }), "choose");
+  assert.equal(m.parameterFromArgs({ shortcutParameter: { text: "x" }, plainTexts: [] }), "");
+  assert.equal(m.parameterFromArgs({}), "");
+  assert.equal(m.parameterFromArgs(undefined), "");
+});
